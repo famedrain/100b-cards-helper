@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         100B 抽卡与存档助手
 // @namespace    local.100b
-// @version      5.0
+// @version      5.2
 // @match        https://100bcards.com/*
 // @grant        none
 // @run-at       document-start
@@ -104,6 +104,8 @@
         ['id&&Math.random()<.01','id&&Math.random()<helperNamesakeChance()'],
         ['const weights=urPityWeights(NAME_PACK_WEIGHTS,save.level.lv);','const original=helperNameWeights("namesake"),weights=urPityWeights(original,save.level.lv);'],
         ['tier===4&&weights!==NAME_PACK_WEIGHTS','tier===4&&weights!==original'],
+        ['grip.active=true;\n    createPending();','grip.active=true;\n    helperPrepareClickedPack();'],
+        ['cancelTearFrame();\n  createPending();\n  animateTear();','cancelTearFrame();\n  helperPrepareClickedPack();\n  animateTear();'],
         ['const present=()=>{','const present=()=>{if(helperSpeed>1){urSplash.classList.remove("go");beat.classList.remove("go");clearTransientFx();dimTo(0);}'],
         ['(now-pack3d.flyStart)/430','(now-pack3d.flyStart)/helperDuration(430)'],
         ['(now-pack3d.flyStart)/420','(now-pack3d.flyStart)/helperDuration(420)'],
@@ -136,6 +138,27 @@
       if(trophyAvailable)source=source.replace(trophyHook,'$&states=helperTrophyView(states);');
       const helpers=`
         let helperQuick=null,helperPlayback=null,helperSpeed=1,helperOdds=null;
+        function helperOddsEnabled(){
+          return sessionStorage.getItem('100b-helper-odds-enabled')!=='0';
+        }
+        function helperPreparePack(setting){
+          const key=save.currentPack;
+          const prepared=!!(pending&&save.pending?.pack===key||save.parked?.[key]);
+          helperOdds=setting&&!prepared?setting:null;
+          try{createPending();}finally{helperOdds=null;}
+          return {custom:!!setting&&!prepared,prepared:!!setting&&prepared};
+        }
+        function helperPrepareClickedPack(){
+          const kind=save.currentPack.split(':')[0];
+          let setting;
+          try{
+            if(helperOddsEnabled()){
+              const stored=JSON.parse(localStorage.getItem('100b-helper-odds-v1'));
+              if(stored&&Object.hasOwn(stored,kind))setting=stored[kind];
+            }
+          }catch(error){console.warn('Invalid custom odds',error);}
+          helperPreparePack(setting);
+        }
         function helperOrdinaryKind(key,kind){
           return helperOdds?.type==='ordinary'&&helperOdds.kind===key.split(':')[0]
             ?{...kind,weights:helperOdds.weights}:kind;
@@ -233,6 +256,7 @@
     const undoKey='100b-helper-undo-v4';
     const quietKey='100b-helper-quiet';
     const oddsKey='100b-helper-odds-v1';
+    const oddsEnabledKey='100b-helper-odds-enabled';
     const emptyMeta=()=>({origins:{},log:[]});
     const read=(key,fallback)=>JSON.parse(localStorage.getItem(key)||'null')??fallback;
     const put=(key,value)=>value===null?localStorage.removeItem(key):localStorage.setItem(key,value);
@@ -263,8 +287,11 @@
       output{display:block;white-space:pre-line;margin:8px 0;min-height:20px;color:#f2dfbb}
       table{width:100%;border-collapse:collapse;table-layout:fixed;margin:8px 0}td,th{text-align:left;padding:7px 4px;border-bottom:1px solid #50493e} td:last-child,th:last-child{text-align:right;width:48%}
       td .row{justify-content:flex-end;gap:4px}td button{padding-inline:6px;min-height:34px}
-      .odds-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}
-      .odds-grid input{padding-inline:4px}
+      .odds-grid{display:grid;gap:4px;margin-block:8px}
+      .odds-slider{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 10px}
+      .odds-slider input{grid-column:1/-1;min-height:24px;padding:0;accent-color:#dda95c;cursor:pointer}
+      .odds-slider output{width:auto;min-height:0;margin:0;text-align:right;font-variant-numeric:tabular-nums}
+      .odds-slider[hidden]{display:none}
       .odds-grid[hidden]{display:none}
       .qty{width:5ch;min-width:48px;text-align:center;padding-inline:3px;appearance:textfield}
       .qty::-webkit-inner-spin-button,.qty::-webkit-outer-spin-button{appearance:none;margin:0}
@@ -581,7 +608,7 @@
     }
 
     const automatic=box(drawPage,'自动养号');
-    element('small',automatic,'领取到期奖励并使用现有卡包，领完会等下一轮。');
+    element('small',automatic,'自动领取到期奖励并开包。养号开包始终使用游戏原概率，开完库存后等待下一轮奖励。');
     const autoActions=row(automatic);
     const autoStart=action(autoActions,'开始养号',()=>start('auto'));
     const autoStop=action(autoActions,'停止养号',()=>requestStop('auto'));
@@ -596,7 +623,7 @@
     const speed=field(manual,'连播倍速','select');
     choices(speed,[['1','1×'],['2','2×'],['4','4×']]);
     playback.onchange=()=>{speed.parentElement.hidden=playback.value==='quick';};
-    const applyOdds=field(manual,' 使用「概率」页的自定义设置','checkbox');
+    const manualOddsStatus=element('small',manual);
     const manualActions=row(manual);
     const manualStart=action(manualActions,'开始批量开包',()=>start('manual'));
     const manualStop=action(manualActions,'停止开包',()=>requestStop('manual'));
@@ -684,10 +711,6 @@
       if(mode==='manual'&&(!Number.isSafeInteger(max)||!amount.checkValidity()))throw Error('请输入有效的开包数量');
       if(mode==='manual'&&!ownedPacks().length)throw Error('当前库存没有卡包');
       const custom=mode==='manual'&&applyOdds.checked?Object.fromEntries(readOdds()):null;
-      if(custom&&!Object.keys(custom).length)throw Error('请先在「概率」页保存至少一项设置');
-      if(custom&&manualPack.value!=='*'&&!Object.hasOwn(custom,manualPack.value.split(':')[0])){
-        throw Error('这个包型尚未设置自定义概率');
-      }
       run={custom,customPacks:0,preparedPacks:0,mode,max:mode==='manual'?max:Infinity,pack:mode==='manual'?manualPack.value:'*',
         animate:mode==='manual'&&playback.value==='animation',speed:Number(speed.value),opened:0,added:0,
         cards:[],totalCards:0,tiers:[0,0,0,0,0],famous:new Set(),lastClaim:0,started:Date.now(),startLevel:save.level.lv};
@@ -741,11 +764,8 @@
       }
       if(namePackKind()&&!pending)pastName=name;
       dismissGuide();
-      const setting=run.custom?.[key.split(':')[0]];
-      const prepared=!!(pending||save.parked?.[key]);
-      if(setting&&!prepared)helperOdds=setting;
-      try{createPending();}finally{helperOdds=null;}
-      const batch={collection:new Set(save.keys),started:Date.now(),custom:!!setting&&!prepared,prepared:!!setting&&prepared};
+      const prepared=helperPreparePack(run.custom?.[key.split(':')[0]]);
+      const batch={collection:new Set(save.keys),started:Date.now(),...prepared};
       if(run.animate){
         if(pack3d.packKey!==key)syncCurrentPack();
         batch.muteSsrPack=glowTier()===3;
@@ -845,16 +865,49 @@
       ['namesake','同名之缘包'],
       ['past','前世回忆包']
     ];
-    element('small',oddsPage,'设置按包型保存。单张、三张等规格共用设置。手动批量开包时勾选后生效。');
+    const applyOdds=field(oddsPage,' 应用已保存的自定义概率','checkbox');
+    applyOdds.checked=helperOddsEnabled();
+    applyOdds.onchange=()=>{
+      sessionStorage.setItem(oddsEnabledKey,applyOdds.checked?'1':'0');
+      renderManualOdds();
+    };
+    element('small',oddsPage,'直接点击、拖开卡包和助手手动批量开包时生效。自动养号和官网的基础包连抽使用游戏规则。');
+    element('small',oddsPage,'同包型的不同张数共用设置。未设置的包型使用游戏规则，已预抽的包按原结果结算。');
     const oddsType=field(oddsPage,'卡包类型','select');
     const oddsPack=field(oddsPage,'包型','select');
     choices(oddsType,oddsTypes);
     const oddsGrid=element('div',oddsPage);
     oddsGrid.className='odds-grid';
-    const weightFields=RARITIES.map(rarity=>field(oddsGrid,rarity.key+' %','number'));
-    const urChance=field(oddsPage,'抽 UR 的概率（%）','number');
-    const matchChance=field(oddsPage,'名字命中名人时，抽本人的概率（%）','number');
-    for(const input of [...weightFields,urChance,matchChance])Object.assign(input,{min:0,max:100,step:.01,required:true});
+    const weightFields=RARITIES.map(rarity=>slider(oddsGrid,rarity.key));
+    const urChance=slider(oddsPage,'抽 UR 的概率');
+    const matchChance=slider(oddsPage,'名字命中名人时，抽本人的概率');
+    let weightAnchor=null;
+    weightFields.forEach((input,index)=>{input.oninput=()=>balanceWeights(index);});
+    function slider(parent,title){
+      const input=field(parent,title,'range');
+      input.parentElement.classList.add('odds-slider');
+      Object.assign(input,{min:0,max:100,step:.01});
+      input.before(document.createElement('output'));
+      input.oninput=()=>showSliderValue(input);
+      return input;
+    }
+    function showSliderValue(input){
+      const text=input.value+'%';
+      input.previousElementSibling.textContent=text;
+      input.setAttribute('aria-valuetext',text);
+    }
+    function setSlider(input,value){
+      input.value=value;
+      showSliderValue(input);
+    }
+    function balanceWeights(index){
+      if(weightAnchor?.index!==index)weightAnchor={index,points:weightFields.map(percentPoints)};
+      const selected=percentPoints(weightFields[index]);
+      const baseline=weightAnchor.points.filter((_,i)=>i!==index);
+      const balanced=allocatePoints(baseline,10000-selected);
+      let offset=0;
+      weightFields.forEach((input,i)=>setSlider(input,(i===index?selected:balanced[offset++])/100));
+    }
     const oddsHint=element('small',oddsPage);
     const oddsControls=row(oddsPage);
     const oddsStatus=element('p',oddsPage);
@@ -868,19 +921,25 @@
       if(key==='past'||key==='namesake')return key;
       return kind.famous?'famous':'ordinary';
     }
-    function normalizedWeights(weights){
-      const total=weights.reduce((sum,value)=>sum+value,0);
-      const points=weights.map(value=>Math.floor(value*10000/total));
-      const largest=weights.indexOf(Math.max(...weights));
-      points[largest]+=10000-points.reduce((sum,value)=>sum+value,0);
-      return points.map(value=>value/100);
+    function allocatePoints(weights,points){
+      const sum=weights.reduce((total,value)=>total+value,0);
+      const apportioned=weights.map(value=>points*(sum?value/sum:1/weights.length));
+      const allocated=apportioned.map(Math.floor);
+      const byRemainder=allocated.map((value,index)=>[index,apportioned[index]-value]);
+      byRemainder.sort((a,b)=>b[1]-a[1]);
+      const remainder=points-allocated.reduce((total,value)=>total+value,0);
+      for(let i=0;i<remainder;i++)allocated[byRemainder[i][0]]++;
+      return allocated;
     }
-    function percentPoints(input){
-      if(!input.checkValidity()||!Number.isFinite(input.valueAsNumber)){
-        throw Error('请输入 0 到 100 的百分比，最多两位小数');
-      }
-      return Math.round(input.valueAsNumber*100);
+    function percentPoints(input){return Math.round(input.valueAsNumber*100);}
+    function renderManualOdds(){
+      const stored=readOdds(),pack=manualPack.value;
+      const configured=pack==='*'?stored.size>0:stored.has(pack.split(':')[0]);
+      manualOddsStatus.textContent=applyOdds.checked&&configured
+        ?(pack==='*'?'本轮概率：有设置的包型使用自定义概率':'本轮概率：使用自定义设置')
+        :'本轮概率：使用游戏规则';
     }
+    manualPack.onchange=renderManualOdds;
     function populateOddsPacks(){
       choices(oddsPack,Object.entries(PACK_KINDS).filter(([key,kind])=>kindType(key,kind)===oddsType.value)
         .map(([key,kind])=>[key,kind.name]));
@@ -891,21 +950,22 @@
       const type=oddsType.value,key=oddsPack.value,kind=PACK_KINDS[key];
       if(!kind)return;
       const stored=readOdds(),entry=stored.get(key);
+      weightAnchor=null;
       oddsGrid.hidden=type==='famous';
       urChance.parentElement.hidden=type!=='famous';
       matchChance.parentElement.hidden=type!=='namesake';
       if(type==='famous'){
-        urChance.value=entry?.ur??Math.round(kind.famous.urChance*10000)/100;
+        setSlider(urChance,entry?.ur??Math.round(kind.famous.urChance*10000)/100);
         oddsHint.textContent=kind.famous.regularTiers.length===1
           ?'其余概率走 SSR 名人池。':'其余概率走该包原有的非 UR 名人池。';
       }else{
-        const weights=entry?.weights??normalizedWeights(kind.weights);
-        weightFields.forEach((input,index)=>{input.value=weights[index];});
-        matchChance.value=entry?.match??1;
+        const weights=entry?.weights??allocatePoints(kind.weights,10000).map(value=>value/100);
+        weightFields.forEach((input,index)=>setSlider(input,weights[index]));
+        setSlider(matchChance,entry?.match??1);
         const hints={
-          ordinary:'五档合计 100%。首抽、保底和候选不足时的回退仍会影响最终结果。',
-          namesake:'五档权重用于常规同名卡。「抽本人」是独立分支，只在名字匹配内置历史人物时尝试。',
-          past:'五档权重合计 100%。修改后可能改变姓名对应的前世卡。同一版本、同一姓名和同一套权重仍会得到相同结果。'
+          ordinary:'拖动任一档，其余档自动配平至 100%。首抽、保底和候选不足时的回退仍会影响最终结果。',
+          namesake:'五档自动配平至 100%，用于常规同名卡。「抽本人」是独立分支，只在名字匹配内置历史人物时尝试。',
+          past:'五档自动配平至 100%。修改后可能改变姓名对应的前世卡。同一版本、同一姓名和同一套权重仍会得到相同结果。'
         };
         oddsHint.textContent=hints[type];
       }
@@ -921,15 +981,14 @@
       if(type==='famous'){
         entry.ur=percentPoints(urChance)/100;
       }else{
-        const points=weightFields.map(percentPoints);
-        if(points.reduce((sum,value)=>sum+value,0)!==10000)throw Error('五档权重必须合计 100%');
-        entry.weights=points.map(value=>value/100);
+        entry.weights=weightFields.map(input=>percentPoints(input)/100);
         if(type==='namesake')entry.match=percentPoints(matchChance)/100;
       }
       const stored=readOdds();
       stored.set(kind,entry);
       localStorage.setItem(oddsKey,JSON.stringify(Object.fromEntries(stored)));
       populateOdds();
+      renderManualOdds();
       note('已保存「'+PACK_KINDS[kind].name+'」的概率设置');
     }).className='primary';
     action(oddsControls,'恢复游戏规则',()=>{
@@ -938,6 +997,7 @@
       if(!stored.delete(key))return;
       localStorage.setItem(oddsKey,JSON.stringify(Object.fromEntries(stored)));
       populateOdds();
+      renderManualOdds();
       note('已恢复「'+PACK_KINDS[key].name+'」的游戏规则');
     });
     populateOddsPacks();
@@ -1123,7 +1183,10 @@
       updateUndo();
       updateRunControls();
       if(activeTab===0)renderStock();
-      if(activeTab===1)choices(manualPack,[['*','按现有库存顺序'],...ownedPacks().map(key=>[key,packLabel(key)+' × '+save.packs[key]])]);
+      if(activeTab===1){
+        choices(manualPack,[['*','按现有库存顺序'],...ownedPacks().map(key=>[key,packLabel(key)+' × '+save.packs[key]])]);
+        renderManualOdds();
+      }
       if(activeTab===3)renderPeople();
       if(activeTab===4)renderSaves();
     }
