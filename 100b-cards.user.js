@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         100B 抽卡与存档助手
 // @namespace    local.100b
-// @version      4.0
+// @version      4.1
 // @match        https://100bcards.com/*
 // @grant        none
 // @run-at       document-start
@@ -42,6 +42,9 @@
         ['},motion.matches?45:470);','},helperDuration(motion.matches?45:470));'],
         ['{duration:220,easing:', '{duration:helperDuration(220),easing:'],
         ['revealTimers.push(setTimeout(run,ms))','revealTimers.push(setTimeout(run,helperDuration(ms)))'],
+        ['const present=()=>{','const present=()=>{if(helperSpeed>1){urSplash.classList.remove("go");beat.classList.remove("go");clearTransientFx();dimTo(0);}'],
+        ['(now-pack3d.flyStart)/430','(now-pack3d.flyStart)/helperDuration(430)'],
+        ['(now-pack3d.flyStart)/420','(now-pack3d.flyStart)/helperDuration(420)'],
         ['function levelUpDialog(){','function levelUpDialog(){if(helperQuiet()){helperDismissLevel();return;}'],
         ['function levelUpFx(){','function levelUpFx(){if(helperQuiet())return;'],
         ['function nextBanner(){','function nextBanner(){if(helperQuiet()){bannerQueue.length=0;return;}'],
@@ -72,6 +75,14 @@
         }
       `;
       game.textContent=source.replace('(()=>{','(()=>{\n'+helpers);
+      for(const style of doc.querySelectorAll('style')){
+        style.textContent=style.textContent.replace(/([^{}]+)\{([^{}]+)\}/g,(rule,selector,body)=>{
+          if(!/\.(?:card|flash|ur-splash|ur-rays|beat-pulse|dim|frame|pool|aura)\b/.test(selector))return rule;
+          const synced=body.replace(/((?:animation|transition)(?:-duration|-delay)?\s*:\s*)([^;]+)/g,
+            (_,property,value)=>property+value.replace(/(?:\d*\.\d+|\d+)m?s\b/g,time=>'calc('+time+' / var(--helper-speed, 1))'));
+          return selector+'{'+synced+'}';
+        });
+      }
       const base=doc.createElement('base');base.href=location.origin+'/';doc.head.prepend(base);
       const scripts=[...doc.scripts].map(original=>{
         const marker=doc.createComment('game script');
@@ -135,6 +146,12 @@
       output{display:block;white-space:pre-line;margin:8px 0;min-height:20px;color:#f2dfbb}
       table{width:100%;border-collapse:collapse;table-layout:fixed;margin:8px 0}td,th{text-align:left;padding:7px 4px;border-bottom:1px solid #50493e} td:last-child,th:last-child{text-align:right;width:48%}
       td .row{justify-content:flex-end;gap:4px}td button{padding-inline:6px;min-height:34px}
+      .qty{width:5ch;min-width:48px;text-align:center;padding-inline:3px;appearance:textfield}
+      .qty::-webkit-inner-spin-button,.qty::-webkit-outer-spin-button{appearance:none;margin:0}
+      .stock-controls{display:grid!important;grid-template-columns:auto minmax(48px,1fr) auto}
+      .slot-name,.new-name{width:100%}.slot-name{font-weight:600}
+      .decision{margin:8px 0;padding:10px;border:1px solid #aa885a;border-radius:8px;background:#3d3024;white-space:pre-line}
+      .decision[hidden]{display:none}.decision .row{margin-top:8px}
       small{display:block;color:#cfc2b1} .toolbar small{display:inline}
       dialog{padding:16px;width:min(620px,calc(100vw - 24px));max-height:85vh;max-height:85dvh;overflow:auto}
       dialog::backdrop{background:#0008}.results{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin:10px 0}
@@ -145,6 +162,30 @@
     const panel=ui.querySelector('details'),article=ui.querySelector('article');
     const status=ui.querySelector('output'),toolbar=ui.querySelector('.toolbar');
     const tabs=[],panels=[];
+    const decision=element('div',article);
+    decision.className='decision';
+    decision.hidden=true;
+    status.after(decision);
+    const decisionText=element('div',decision);
+    const decisionButtons=row(decision);
+    let resolveDecision;
+    const agree=action(decisionButtons,'确认',()=>answer(true));
+    const dismiss=action(decisionButtons,'取消',()=>answer(false));
+    function answer(value){
+      decision.hidden=true;
+      const resolve=resolveDecision;
+      resolveDecision=null;
+      resolve?.(value);
+    }
+    function approve(message,verb='确认'){
+      if(resolveDecision)throw Error('请先处理面板中的确认事项');
+      panel.open=true;
+      decisionText.textContent=message;
+      agree.textContent=verb;
+      decision.hidden=false;
+      dismiss.focus();
+      return new Promise(resolve=>{resolveDecision=resolve;});
+    }
     function element(tag,parent,text){
       const item=document.createElement(tag);
       if(text!==undefined)item.textContent=text;
@@ -217,6 +258,7 @@
     const undoButton=action(toolbar,'撤销',undo);
 
     function assertIdle(){
+      if(resolveDecision)throw Error('请先处理面板中的确认事项');
       if(run||opening||grip||swapping||chestBusy)throw Error('请先结束当前开包或领奖');
     }
     function snapshotSave(){
@@ -259,25 +301,28 @@
         throw error;
       }
     }
-    function replaceSave(snapshot,title){
+    async function replaceSave(snapshot,title){
       assertIdle();
       const data=JSON.parse(snapshot.raw);
-      if(!confirm(title+'\n'+describe(data||{})+'\n替换当前进度？可通过顶部撤销。'))return;
+      if(!await approve(title+'\n'+describe(data||{})+'\n替换当前进度？可通过顶部撤销。','替换进度'))return;
+      assertIdle();
       const previous=undoStack;
       pushUndo({type:'save',title,before:snapshotSave()});
       try{applySnapshot(snapshot);}catch(error){storeUndo(previous);throw error;}
       location.reload();
     }
-    function undo(){
+    async function undo(){
       assertIdle();
       const entry=undoStack.at(-1);
       if(!entry){
         const old=read('100b-helper-undo-v1',null);
-        if(old)replaceSave(old,'恢复旧备份');
+        if(old)await replaceSave(old,'恢复旧备份');
         return;
       }
       if(entry.type==='save'){
-        if(!confirm('撤销「'+entry.title+'」会恢复当时的整份进度。继续？'))return;
+        if(!await approve('撤销「'+entry.title+'」会恢复当时的整份进度。','恢复进度'))return;
+        assertIdle();
+        if(undoStack.at(-1)!==entry)throw Error('最新操作已变化，请重新撤销');
         const previous=undoStack;
         storeUndo(previous.slice(0,-1));
         try{applySnapshot(entry.before);}catch(error){storeUndo(previous);throw error;}
@@ -288,6 +333,14 @@
         const book=slots();
         if(entry.before)book.set(entry.name,entry.before);
         else book.delete(entry.name);
+        localStorage.setItem(slotsKey,JSON.stringify(Object.fromEntries(book)));
+      }
+      if(entry.type==='rename'){
+        const book=slots();
+        const snapshot=book.get(entry.name);
+        if(!snapshot||book.has(entry.previousName))throw Error('存档名称已变化，无法撤销这次改名');
+        book.delete(entry.name);
+        book.set(entry.previousName,snapshot);
         localStorage.setItem(slotsKey,JSON.stringify(Object.fromEntries(book)));
       }
       if(entry.type==='pack'){
@@ -347,16 +400,8 @@
     const addButton=action(addBox,'添加到库存',()=>{
       const key=newPack.value;
       if(!catalog.has(key))return;
-      const count=askCount('增加多少个'+packLabel(key)+'？',10,1);
-      if(count!==null)editStock(key,(save.packs[key]||0)+count);
+      editStock(key,(save.packs[key]||0)+1);
     });
-    function askCount(message,value,min=0){
-      const input=prompt(message,String(value));
-      if(input===null)return null;
-      const count=Number(input);
-      if(!/^\d+$/.test(input.trim())||!Number.isSafeInteger(count)||count<min)throw Error('请输入有效的整数数量');
-      return count;
-    }
     function setStock(key,count){
       if(count){save.packs[key]=count;return;}
       delete save.packs[key];
@@ -373,22 +418,45 @@
       commit();
       note(packLabel(key)+'　'+before+' → '+count);
     }
+    const stockInputs=new Map();
     function renderStock(){
-      stockHead.textContent='已有 '+ownedPacks().length+' 种卡包';
-      stockRows.replaceChildren();
-      for(const key of ownedPacks()){
-        const count=save.packs[key],tr=element('tr',stockRows);
-        const info=element('td',tr,packLabel(key));
-        element('small',info,'库存 '+count);
-        const controls=row(element('td',tr));
-        action(controls,'−10',()=>editStock(key,Math.max(0,(save.packs[key]||0)-10)));
-        action(controls,'+10',()=>editStock(key,(save.packs[key]||0)+10));
-        action(controls,'修改',()=>{
-          const amount=askCount(packLabel(key)+'的库存数量',save.packs[key]||0);
-          if(amount!==null)editStock(key,amount);
-        });
+      const keys=ownedPacks(),present=new Set(keys);
+      stockHead.textContent='已有 '+keys.length+' 种卡包';
+      for(const [key,entry] of stockInputs){
+        if(present.has(key))continue;
+        entry.tr.remove();
+        stockInputs.delete(key);
+      }
+      for(const [index,key] of keys.entries()){
+        let entry=stockInputs.get(key);
+        if(!entry){
+          const tr=element('tr',stockRows);
+          element('td',tr,packLabel(key));
+          const controls=row(element('td',tr));
+          controls.classList.add('stock-controls');
+          action(controls,'−10',()=>editStock(key,Math.max(0,(save.packs[key]||0)-10)));
+          const input=element('input',controls);
+          input.className='qty';
+          input.type='text';
+          input.inputMode='numeric';
+          input.setAttribute('aria-label',packLabel(key)+'库存数量');
+          input.onkeydown=event=>{if(event.key==='Enter')input.blur();};
+          input.onchange=()=>{
+            try{
+              if(!/^\d+$/.test(input.value.trim()))throw Error('库存数量需为非负整数');
+              editStock(key,Number(input.value));
+            }catch(error){note(error.message);}
+            input.value=save.packs[key]||0;
+          };
+          action(controls,'+10',()=>editStock(key,(save.packs[key]||0)+10));
+          entry={tr,input};
+          stockInputs.set(key,entry);
+        }
+        if(stockRows.children[index]!==entry.tr)stockRows.insertBefore(entry.tr,stockRows.children[index]||null);
+        if(ui.activeElement!==entry.input)entry.input.value=save.packs[key];
       }
     }
+
     const automatic=box(drawPage,'自动养号');
     element('small',automatic,'领取到期奖励并使用现有卡包，领完会等下一轮。');
     const autoActions=row(automatic);
@@ -411,12 +479,22 @@
     const reopen=action(manualActions,'查看上次结果',()=>showResults());
     const nameInput=field(drawPage,'姓名包共用姓名（可留空）','text');
     nameInput.maxLength=20;
+    const resumeName=action(drawPage,'使用姓名并继续',()=>{
+      if(!run?.waitingName)return;
+      if(!nameInput.value.trim())throw Error('请填写姓名');
+      run.waitingName=false;
+      resumeName.hidden=true;
+      tick();
+    });
+    resumeName.hidden=true;
+    nameInput.onkeydown=event=>{if(event.key==='Enter'&&run?.waitingName)resumeName.click();};
 
     const results=element('dialog',ui);
     const resultsHeading=element('h3',results,'开包结果');
     resultsHeading.id='helper-results-title';
     results.setAttribute('aria-labelledby',resultsHeading.id);
     const totalsText=element('p',results);
+    const reportDetails=element('p',results);
     const cardsGrid=element('div',results);
     cardsGrid.className='results';
     const resultsActions=row(results);
@@ -447,7 +525,18 @@
     }
     function showResults(){
       if(!lastResult||run||results.open)return;
-      totalsText.textContent=batchSummary(lastResult)+' · '+lastResult.reason;
+      const {mode,reason,opened,started,startLevel,endLevel,totalCards,cards}=lastResult;
+      resultsHeading.textContent=mode==='auto'?'养号报告':'开包结果';
+      totalsText.textContent=batchSummary(lastResult)+' · '+reason;
+      const notes=[];
+      if(mode==='auto'){
+        const elapsed=Math.round((lastResult.ended-started)/1000);
+        notes.push('运行 '+Math.floor(elapsed/60)+' 分 '+elapsed%60+' 秒','等级 '+startLevel+' → '+endLevel);
+      }
+      if(totalCards>cards.length)notes.push('显示最近 '+cards.length+' / '+totalCards+' 张');
+      if(!opened)notes.push('本轮没有开包');
+      reportDetails.textContent=notes.join(' · ');
+      reportDetails.hidden=!notes.length;
       cardsGrid.replaceChildren();
       cardsShown=0;
       results.showModal();
@@ -470,7 +559,7 @@
       if(mode==='manual'&&!ownedPacks().length)throw Error('当前库存没有卡包');
       run={mode,max:mode==='manual'?max:Infinity,pack:mode==='manual'?manualPack.value:'*',
         animate:mode==='manual'&&playback.value==='animation',speed:Number(speed.value),opened:0,added:0,
-        cards:[],tiers:[0,0,0,0,0],famous:new Set(),lastClaim:0};
+        cards:[],totalCards:0,tiers:[0,0,0,0,0],famous:new Set(),lastClaim:0,started:Date.now(),startLevel:save.level.lv};
       if(mode==='auto')autoStatus.textContent='运行中';
       updateRunControls();
       tick();
@@ -483,16 +572,21 @@
     function finish(reason){
       clearTimeout(timer);
       helperPlayback=null;
-      helperSpeed=1;
+      setPlaybackSpeed(1);
       const completed=run;
       run=null;
       if(!completed)return;
       const text=batchSummary(completed)+' · '+reason;
       if(completed.mode==='auto')autoStatus.textContent=text;
-      if(completed.mode==='manual'&&completed.opened)lastResult={...completed,reason};
+      resumeName.hidden=true;
+      if(completed.mode==='auto'||completed.opened)lastResult={...completed,reason,ended:Date.now(),endLevel:save.level.lv};
       refresh();
       note(text);
-      if(completed.mode==='manual'&&completed.opened)showResults();
+      if(completed.mode==='auto'||completed.opened)showResults();
+    }
+    function setPlaybackSpeed(speed){
+      helperSpeed=speed;
+      document.documentElement.style.setProperty('--helper-speed',speed);
     }
     function claimDueRewards(){
       if(chestShown()>0)openChest();
@@ -522,7 +616,7 @@
         if(pack3d.packKey!==key)syncCurrentPack();
         run.pending=batch;
         helperPlayback=batch;
-        helperSpeed=run.speed;
+        setPlaybackSpeed(run.speed);
         animateTear();
         return;
       }
@@ -534,7 +628,8 @@
     function recordBatch(batch){
       run.opened++;
       for(const person of batch.cards){
-        if(run.mode==='manual')run.cards.push(person);
+        run.cards.push(person);
+        run.totalCards++;
         run.tiers[person.tier]++;
         if(person.historical)run.famous.add(person.id);
         const key=personKey(person);
@@ -543,6 +638,7 @@
         run.added++;
         meta.origins[key]='抽卡';
       }
+      if(run.mode==='auto'&&run.cards.length>120)run.cards.splice(0,run.cards.length-120);
       persistMeta();
       const text=batchSummary(run);
       if(run.mode==='auto')autoStatus.textContent=text;
@@ -551,7 +647,7 @@
     function later(delay){timer=setTimeout(tick,delay);}
     function tick(){
       try{
-        if(!run)return;
+        if(!run||run.waitingName)return;
         if(!levelDialog.hidden)byId('levelDialogOk')?.click();
         if(run.pending){
           const batch=run.pending;
@@ -568,7 +664,7 @@
           }
           run.pending=null;
           helperPlayback=null;
-          helperSpeed=1;
+          setPlaybackSpeed(1);
         }
         if(run.stopReason||run.opened>=run.max)return finish(run.stopReason||'达到设定包数');
         if(screen!=='home'||dialog.open)return finish('已暂停，游戏页面已切换或有弹窗');
@@ -586,11 +682,15 @@
           autoStatus.textContent=batchSummary(run)+' · 等待下一轮奖励';
           return later(1000);
         }
-        let name=cardNameFor(key);
+        const name=cardNameFor(key);
         if(name===null){
-          name=(prompt('请输入前世包和同名包使用的姓名','')||'').trim().slice(0,20);
-          if(!name)return finish('已暂停，姓名包等待输入');
-          nameInput.value=name;
+          run.waitingName=true;
+          panel.open=true;
+          activate(1);
+          resumeName.hidden=false;
+          nameInput.focus();
+          note('请填写姓名包使用的姓名，然后继续');
+          return;
         }
         openBatch(key,name);
         later(run.animate?70:100);
@@ -605,10 +705,10 @@
       const id=Number(personSelect.value);
       if(roster.has(id))addPeople([id]);
     });
-    const addAll=action(peopleActions,'一键补齐',()=>{
+    const addAll=action(peopleActions,'一键补齐',async()=>{
       const owned=ownedPeople();
       const missing=[...roster.keys()].filter(id=>!owned.has(id));
-      if(missing.length&&confirm('补齐 '+missing.length+' 位尚未拥有的名人？'))addPeople(missing);
+      if(missing.length&&await approve('为 '+missing.length+' 位尚未拥有的名人各补一张卡？','补齐'))addPeople(missing);
     });
     function ownedPeople(){
       return new Set(save.keys.map(key=>Number(key.split(':')[0])).filter(id=>roster.has(id)));
@@ -616,9 +716,10 @@
     function renderPeople(){
       const owned=ownedPeople();
       const query=searchPeople.value.trim().toLowerCase();
-      const matches=query?[...roster.values()].filter(person=>[person[0],person[1],person[16]].join(' ').toLowerCase().includes(query)):[];
-      choices(personSelect,matches.map(person=>[person[0],person[1]+(owned.has(person[0])?' · 已拥有':'')]));
-      personSelect.parentElement.hidden=!matches.length;
+      const matches=[...roster.values()].filter(person=>!query||[person[0],person[1],person[16]].join(' ').toLowerCase().includes(query));
+      choices(personSelect,[['','请选择名人'],...matches.map(person=>[person[0],person[1]+(owned.has(person[0])?' · 已拥有':'')])]);
+      if(query&&matches.length&&!personSelect.value)personSelect.value=String(matches[0][0]);
+      personSelect.disabled=!matches.length;
       const selected=Number(personSelect.value);
       addPerson.disabled=!roster.has(selected)||owned.has(selected);
       addAll.disabled=owned.size>=roster.size;
@@ -637,6 +738,9 @@
       note('已补入 '+keys.length+' 张名人卡');
     }
     searchPeople.oninput=personSelect.onchange=renderPeople;
+    const newSaveName=field(files,'新存档名','text');
+    newSaveName.className='new-name';
+    newSaveName.maxLength=40;
     const fileActions=row(files);
     const slotRows=table(files,'名称与进度','操作');
     function describe(game){
@@ -647,7 +751,21 @@
       slotRows.replaceChildren();
       const book=slots();
       for(const [name,snapshot] of book){
-        const tr=element('tr',slotRows),info=element('td',tr,name);
+        const tr=element('tr',slotRows),info=element('td',tr);
+        const input=element('input',info);
+        input.type='text';
+        input.className='slot-name';
+        input.value=name;
+        input.maxLength=40;
+        input.setAttribute('aria-label','存档名称 '+name);
+        input.onkeydown=event=>{if(event.key==='Enter')input.blur();};
+        input.onchange=()=>{
+          try{
+            const next=input.value.trim();
+            if(next!==name)renameSave(name,next);
+            else input.value=name;
+          }catch(error){input.value=name;note(error.message);}
+        };
         element('small',info,describe(JSON.parse(snapshot.raw)||{}));
         const controls=row(element('td',tr));
         action(controls,'载入',()=>replaceSave(snapshot,'载入 '+name));
@@ -666,18 +784,34 @@
         cell.colSpan=2;
       }
     }
-    action(fileActions,'保存当前进度',()=>{
+    function renameSave(name,next){
       assertIdle();
-      const name=prompt('请输入存档名称','')?.trim().slice(0,40);
-      if(!name)return;
-      const book=slots(),before=book.get(name);
-      if(before&&!confirm('覆盖「'+name+'」？'))return;
-      pushUndo({type:'slot',title:'保存存档 '+name,name,before:before||null});
+      const book=slots();
+      if(!next)throw Error('存档名称不能为空');
+      if(book.has(next))throw Error('已有同名存档');
+      if(!book.has(name))throw Error('该存档已不存在');
+      const renamed=new Map([...book].map(([key,snapshot])=>[key===name?next:key,snapshot]));
+      pushUndo({type:'rename',title:'存档改名 '+name+' → '+next,name:next,previousName:name});
+      localStorage.setItem(slotsKey,JSON.stringify(Object.fromEntries(renamed)));
+      renderSaves();
+      note('已改名为「'+next+'」');
+    }
+    const saveButton=action(fileActions,'保存当前进度',async()=>{
+      assertIdle();
+      const name=newSaveName.value.trim();
+      if(!name){newSaveName.focus();throw Error('请填写新存档名');}
+      const before=slots().get(name);
+      if(before&&!await approve('覆盖「'+name+'」？','覆盖存档'))return;
+      assertIdle();
+      const book=slots();
+      pushUndo({type:'slot',title:'保存存档 '+name,name,before:book.get(name)||null});
       book.set(name,snapshotSave());
       localStorage.setItem(slotsKey,JSON.stringify(Object.fromEntries(book)));
+      newSaveName.value='';
       renderSaves();
       note('已保存「'+name+'」');
     });
+    newSaveName.onkeydown=event=>{if(event.key==='Enter')saveButton.click();};
     action(fileActions,'导入',()=>{
       assertIdle();
       const input=document.createElement('input');
@@ -691,7 +825,7 @@
           const imported=data.meta||emptyMeta();
           if(!imported.origins||!Array.isArray(data.game.keys))throw Error('无法识别该存档');
           for(const key of data.game.keys)imported.origins[key]??='导入时已有';
-          replaceSave({raw:JSON.stringify(data.game),meta:imported,language:data.language},'导入存档');
+          await replaceSave({raw:JSON.stringify(data.game),meta:imported,language:data.language},'导入存档');
         }catch(error){note(error.message);}
       };
       input.click();
