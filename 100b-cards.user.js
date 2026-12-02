@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         100B 抽卡与存档助手
 // @namespace    local.100b
-// @version      4.1
+// @version      4.3
 // @match        https://100bcards.com/*
 // @grant        none
 // @run-at       document-start
@@ -10,24 +10,54 @@
   'use strict';
   if(window.top!==window || window.__cardsHelperBoot) return;
   window.__cardsHelperBoot=true;
-  if(sessionStorage.getItem('100b-skip-once')){
-    sessionStorage.removeItem('100b-skip-once');
+  const fallbackKey='100b-original-on-next-load';
+  try{
+    const reason=sessionStorage.getItem(fallbackKey);
+    if(reason||sessionStorage.getItem('100b-skip-once')){
+      sessionStorage.removeItem(fallbackKey);
+      sessionStorage.removeItem('100b-skip-once');
+      if(reason)onReady(()=>showNotice('已打开原版游戏。助手启动失败，刷新可重试。',reason));
+      return;
+    }
+    // Verify the reload flag can be written before interrupting the native page.
+    sessionStorage.setItem(fallbackKey,'');
+    sessionStorage.removeItem(fallbackKey);
+  }catch(error){
+    onReady(()=>showNotice('已打开原版游戏。浏览器禁止助手存取会话设置。',error.message));
     return;
   }
-  // Stop the original parser before its game loop is installed. A single game
-  // instance then owns both the visible board and the current origin's save.
-  if(document.getElementById('pouch')){
-    const warn=document.createElement('p');
-    warn.textContent='抽卡助手需要在页面开始时运行，请在脚本管理器中启用 document-start 后刷新。';
-    warn.style.cssText='position:fixed;top:0;right:0;z-index:99999;background:white;color:black';
-    document.documentElement.append(warn);return;
+
+  function onReady(callback){
+    if(document.body)callback();
+    else document.addEventListener('DOMContentLoaded',callback,{once:true});
   }
+  function showNotice(message,reason){
+    const notice=document.createElement('aside');
+    notice.style.cssText='position:fixed;top:8px;right:8px;z-index:99999;padding:10px;background:#292622;color:#fff;border-radius:8px;font:14px system-ui;max-width:calc(100vw - 16px)';
+    notice.textContent=message;
+    notice.title=reason;
+    document.body.append(notice);
+  }
+  if(document.getElementById('pouch')){
+    onReady(()=>showNotice('已打开原版游戏。助手需要在文档开始时运行。','检查油猴的 @run-at document-start 设置'));
+    return;
+  }
+
+  function openOriginal(error){
+    console.warn('100B helper startup failed',error);
+    sessionStorage.setItem(fallbackKey,error.message||'助手未能加载');
+    location.reload();
+  }
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),8000);
   window.stop();
   (async()=>{
     try {
-      const response=await fetch(location.origin+'/',{cache:'no-cache'});
-      if(!response.ok) throw Error('无法读取当前游戏版本');
-      const doc=new DOMParser().parseFromString(await response.text(),'text/html');
+      const response=await fetch(location.origin+'/',{cache:'no-cache',signal:controller.signal});
+      if(!response.ok)throw Error('游戏首页返回 HTTP '+response.status);
+      const page=await response.text();
+      clearTimeout(timeout);
+      const doc=new DOMParser().parseFromString(page,'text/html');
       const game=[...doc.scripts].find(s=>s.textContent.includes('function finishPack(){'));
       if(!game)throw Error('无法识别此游戏版本');
       const anchor='  const rect=pouch.getBoundingClientRect();';
@@ -98,14 +128,13 @@
         script.textContent=original.textContent;
         marker.replaceWith(script);
       }
+      if(!document.getElementById('cardsHelper')?.shadowRoot?.querySelector('nav button')){
+        throw Error('浏览器未能运行助手或游戏已更新');
+      }
     }catch(error){
-      if(!document.documentElement)document.append(document.createElement('html'));document.documentElement.innerHTML='<body><main></main></body>';
-      const main=document.querySelector('main');
-      main.textContent='游戏助手加载失败：'+error.message+' ';
-      const retry=document.createElement('button');retry.textContent='重试';retry.onclick=()=>location.reload();
-      const original=document.createElement('button');original.textContent='打开原版游戏';
-      original.onclick=()=>{sessionStorage.setItem('100b-skip-once','1');location.reload();};
-      main.append(retry,original);
+      openOriginal(error.name==='AbortError'?Error('读取游戏首页超时'):error);
+    }finally{
+      clearTimeout(timeout);
     }
   })();
 
@@ -148,7 +177,7 @@
       td .row{justify-content:flex-end;gap:4px}td button{padding-inline:6px;min-height:34px}
       .qty{width:5ch;min-width:48px;text-align:center;padding-inline:3px;appearance:textfield}
       .qty::-webkit-inner-spin-button,.qty::-webkit-outer-spin-button{appearance:none;margin:0}
-      .stock-controls{display:grid!important;grid-template-columns:auto minmax(48px,1fr) auto}
+      td .stock-controls{display:grid;grid-template-columns:max-content max-content max-content;justify-content:end}
       .slot-name,.new-name{width:100%}.slot-name{font-weight:600}
       .decision{margin:8px 0;padding:10px;border:1px solid #aa885a;border-radius:8px;background:#3d3024;white-space:pre-line}
       .decision[hidden]{display:none}.decision .row{margin-top:8px}
@@ -697,7 +726,7 @@
       }catch(error){finish(error.message);}
     }
 
-    const searchPeople=field(peoplePage,'搜索姓名或人物 ID','search');
+    const searchPeople=field(peoplePage,'搜索姓名','search');
     const personSelect=field(peoplePage,'匹配人物','select');
     const ownership=element('p',peoplePage);
     const peopleActions=row(peoplePage);
@@ -716,7 +745,7 @@
     function renderPeople(){
       const owned=ownedPeople();
       const query=searchPeople.value.trim().toLowerCase();
-      const matches=[...roster.values()].filter(person=>!query||[person[0],person[1],person[16]].join(' ').toLowerCase().includes(query));
+      const matches=[...roster.values()].filter(person=>!query||[person[1],person[16]].some(name=>name?.toLowerCase().includes(query)));
       choices(personSelect,[['','请选择名人'],...matches.map(person=>[person[0],person[1]+(owned.has(person[0])?' · 已拥有':'')])]);
       if(query&&matches.length&&!personSelect.value)personSelect.value=String(matches[0][0]);
       personSelect.disabled=!matches.length;
