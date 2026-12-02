@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         100B 抽卡与存档助手
 // @namespace    local.100b
-// @version      3.1
+// @version      4.0
 // @match        https://100bcards.com/*
 // @grant        none
 // @run-at       document-start
@@ -36,16 +36,42 @@
       const end=game.textContent.indexOf('function updateBinderCount()',from);
       const tail=game.textContent.lastIndexOf('})();');
       if(at<0||at>end||end<0||tail<end||!game.textContent.slice(from,at).includes('storeSave();counters();'))throw Error('本页结算结构已更新，请先更新助手');
-      const source=game.textContent;
+      let source=game.textContent;
+      const hooks=[
+        ['(motion.matches?240:760)*(1-from)','helperDuration((motion.matches?240:760)*(1-from))'],
+        ['},motion.matches?45:470);','},helperDuration(motion.matches?45:470));'],
+        ['{duration:220,easing:', '{duration:helperDuration(220),easing:'],
+        ['revealTimers.push(setTimeout(run,ms))','revealTimers.push(setTimeout(run,helperDuration(ms)))'],
+        ['function levelUpDialog(){','function levelUpDialog(){if(helperQuiet()){helperDismissLevel();return;}'],
+        ['function levelUpFx(){','function levelUpFx(){if(helperQuiet())return;'],
+        ['function nextBanner(){','function nextBanner(){if(helperQuiet()){bannerQueue.length=0;return;}'],
+        ['function showTrophyText(item,src){','function showTrophyText(item,src){if(helperQuiet())return;']
+      ];
       const fastBranch=`
-        if(helperPlayback)helperPlayback.cards=[person,...revealQueue].map(p=>({key:personKey(p),id:p.id,name:p.name,tier:p.tier,historical:!!p.historical}));
+        const helperBatch=helperQuick||helperPlayback;
+        if(helperBatch)helperBatch.cards=[person,...revealQueue];
         if(helperQuick){
-          helperQuick.cards=[person,...revealQueue].map(p=>({key:personKey(p),id:p.id,name:p.name,tier:p.tier,historical:!!p.historical}));
           pending=null;opening=false;revealQueue=[];pouch.removeAttribute('aria-busy');
           setTear(0);chargeQueue.length=0;shownFromSave();renderLevel();syncCurrentPack();checkTrophies();return;
         }
       `;
-      game.textContent=source.slice(0,at)+fastBranch+source.slice(at,tail)+'\nlet helperQuick=null,helperPlayback=null;('+workbench.toString()+')();\n'+source.slice(tail);
+      source=source.slice(0,at)+fastBranch+source.slice(at,tail)+'\n('+workbench.toString()+')();\n'+source.slice(tail);
+      for(const [before,after] of hooks){
+        if(!source.includes(before))throw Error('游戏版本已更新，助手需适配');
+        source=source.replace(before,after);
+      }
+      const helpers=`
+        let helperQuick=null,helperPlayback=null,helperSpeed=1;
+        function helperDuration(ms){return ms/helperSpeed;}
+        function helperQuiet(){return localStorage.getItem('100b-helper-quiet')==='1';}
+        function helperDismissLevel(){
+          levelFrom=levelDialogFrom=levelDialogTo=null;
+          levelDialog.classList.remove('in');
+          levelDialog.hidden=true;
+          blockForLevel(false);
+        }
+      `;
+      game.textContent=source.replace('(()=>{','(()=>{\n'+helpers);
       const base=doc.createElement('base');base.href=location.origin+'/';doc.head.prepend(base);
       const scripts=[...doc.scripts].map(original=>{
         const marker=doc.createComment('game script');
@@ -72,255 +98,625 @@
     }
   })();
 
-  // Runs in the local game copy, inside the same closure as the native pack routines.
   function workbench(){
-    const gameKey='human-archive-pixel-2', metaKey='100b-helper-library-v3',undoKey='100b-helper-undo-v1', slotsKey='100b-helper-slots-v3';
-    const host=document.createElement('div');host.id='cardsHelper';document.body.append(host);
+    const gameKey='human-archive-pixel-2';
+    const languageKey='archive-lang';
+    const metaKey='100b-helper-library-v3';
+    const slotsKey='100b-helper-slots-v3';
+    const undoKey='100b-helper-undo-v4';
+    const quietKey='100b-helper-quiet';
+    const emptyMeta=()=>({origins:{},log:[]});
+    const read=(key,fallback)=>JSON.parse(localStorage.getItem(key)||'null')??fallback;
+    const put=(key,value)=>value===null?localStorage.removeItem(key):localStorage.setItem(key,value);
+    const slots=()=>new Map(Object.entries(read(slotsKey,{})));
+    let meta=read(metaKey,emptyMeta()),undoStack=read(undoKey,[]);
+    let run=null,timer=0,activeTab=0,lastResult=null;
+    const roster=new Map(HISTORICAL_ROWS.filter(row=>!retiredHistoricalIds.has(row[0])).map(row=>[row[0],row]));
+
+    const host=document.createElement('div');
+    host.id='cardsHelper';
+    document.body.append(host);
     const ui=host.attachShadow({mode:'open'});
     ui.innerHTML=`<style>
-      :host{all:initial;position:fixed;z-index:99999;right:max(8px,env(safe-area-inset-right));top:max(8px,env(safe-area-inset-top));font:14px/1.5 system-ui,sans-serif;color:#fff;color-scheme:dark}
-      *{box-sizing:border-box}details{background:#282622;border:1px solid #70695c;border-radius:12px;box-shadow:0 4px 18px #0005}details[open]{width:min(390px,calc(100vw - 16px))}summary{padding:10px 14px;cursor:pointer;font-weight:650}article{padding:0 12px 12px;max-height:calc(90dvh - 40px);overflow:auto}nav,.grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}nav{grid-template-columns:repeat(4,1fr)}button,input,select{min-width:0;width:100%;min-height:42px;border:1px solid #777065;background:#403b34;color:white;border-radius:7px;padding:6px;font:inherit}button{cursor:pointer}button[aria-pressed=true],button.primary{background:#75532e}button:disabled{opacity:.5}label{display:block;color:#ecdac0;margin:4px 0}select[multiple]{height:135px}input[type=checkbox]{min-height:0;width:auto}section[hidden]{display:none}h4{margin:10px 0 4px;color:#edce99}p,output{white-space:pre-line;overflow-wrap:anywhere}output{display:block;margin:8px 0}small{color:#ddd0be}pre{white-space:pre-wrap;max-height:160px;overflow:auto;font:inherit}
-    </style><details><summary>抽卡助手</summary><article><nav></nav><output role="status"></output></article></details>`;
-    const article=ui.querySelector('article'),status=ui.querySelector('output');
-    const panels=[], tabs=[];
-    function node(tag,parent,text){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;parent.append(e);return e;}
-    function action(parent,text,fn){const b=node('button',parent,text);b.onclick=async()=>{try{await fn();}catch(e){stop(e.message);}};return b;}
-    function tab(title){const section=node('section',article);const i=panels.length;panels.push(section);tabs.push(action(ui.querySelector('nav'),title,()=>activate(i)));return section;}
-    function activate(i){panels.forEach((p,j)=>{p.hidden=i!==j;tabs[j].setAttribute('aria-pressed',String(i===j));});refresh();}
-    function group(p){const g=node('div',p);g.className='grid';return g;}
-    function field(p,title,type,choices){const l=node('label',p,title);const e=node(choices?'select':'input',l);if(choices)options(e,choices);else e.type=type;return e;}
-    function options(e,choices){const prev=e.value;e.replaceChildren(...choices.map(([v,t])=>new Option(t,v)));if(choices.some(([v])=>String(v)===prev))e.value=prev;}
-    function numberField(p,title,value,min,max){const e=field(p,title,'number');Object.assign(e,{value,min,max,step:1});return e;}
-    function integer(e){const v=e.valueAsNumber;if(!Number.isSafeInteger(v)||!e.checkValidity())throw Error('请检查数量或年龄范围');return v;}
-    const warehouse=tab('仓库'),auto=tab('抽卡'),album=tab('名人'),files=tab('存档');
-    const roster=new Map(HISTORICAL_ROWS.filter(r=>!retiredHistoricalIds.has(r[0])).map(r=>[r[0],r]));
-    const catalog=new Map();
-    for(const [k,v] of Object.entries(PACK_KINDS)){
-      const sizes=k==='base'?[1]:v.famous?[1]:v.shelf==='normal'?[3,5]:v.shelf==='blue'?[3]:k==='mega'?[10]:[1];
-      for(const n of sizes)catalog.set(k+':'+n,v.name+' · '+n+'张');
+      :host{all:initial;position:fixed;z-index:99999;right:max(8px,env(safe-area-inset-right));top:max(8px,env(safe-area-inset-top));font:14px/1.45 system-ui,sans-serif;color:#f6f2ec;color-scheme:dark}
+      *{box-sizing:border-box}
+      details,dialog{background:#292622;color:inherit;border:1px solid #70695c;border-radius:12px;box-shadow:0 4px 18px #0005}
+      details[open]{width:min(424px,calc(100vw - 16px))}
+      summary{padding:10px 14px;cursor:pointer;font-weight:650}
+      article{padding:0 12px 12px;max-height:calc(90vh - 40px);max-height:calc(90dvh - 40px);overflow:auto}
+      nav,.row,.toolbar{display:flex;align-items:center;gap:7px;flex-wrap:wrap}nav button{flex:1}
+      .toolbar{justify-content:space-between;margin-bottom:8px}
+      button,input,select{min-width:0;max-width:100%;min-height:38px;border:1px solid #777065;background:#403b34;color:inherit;border-radius:7px;padding:6px 9px;font:inherit}
+      button{cursor:pointer}button[aria-pressed=true],button.primary{background:#75532e}button:disabled{opacity:.55;cursor:default}
+      label{display:block;margin:6px 0;color:#ecdac0} label>*{width:100%;margin-top:3px}input[type=checkbox]{width:auto;min-height:0;margin:0 6px 0 0}
+      section[hidden],label[hidden]{display:none}
+      .box{padding:10px;border:1px solid #62584a;border-radius:9px;margin-top:9px}
+      h3{font-size:15px;margin:0 0 6px}p,output,small,td{overflow-wrap:anywhere}
+      output{display:block;white-space:pre-line;margin:8px 0;min-height:20px;color:#f2dfbb}
+      table{width:100%;border-collapse:collapse;table-layout:fixed;margin:8px 0}td,th{text-align:left;padding:7px 4px;border-bottom:1px solid #50493e} td:last-child,th:last-child{text-align:right;width:48%}
+      td .row{justify-content:flex-end;gap:4px}td button{padding-inline:6px;min-height:34px}
+      small{display:block;color:#cfc2b1} .toolbar small{display:inline}
+      dialog{padding:16px;width:min(620px,calc(100vw - 24px));max-height:85vh;max-height:85dvh;overflow:auto}
+      dialog::backdrop{background:#0008}.results{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin:10px 0}
+      .tile{overflow:hidden;text-align:left;display:flex;flex-direction:column;gap:4px}
+      .tile canvas{width:100%;height:auto;aspect-ratio:336/176;border-radius:4px}.tile strong{overflow-wrap:anywhere}.tile[data-tier="SSR"]{border-color:#e1ae4f}.tile[data-tier="UR"]{border-color:#cc9cf8}
+      @media(max-width:350px){td:last-child,th:last-child{width:52%}td button{padding-inline:4px}}
+    </style><details><summary>抽卡助手</summary><article><div class="toolbar"></div><nav></nav><output role="status"></output></article></details>`;
+    const panel=ui.querySelector('details'),article=ui.querySelector('article');
+    const status=ui.querySelector('output'),toolbar=ui.querySelector('.toolbar');
+    const tabs=[],panels=[];
+    function element(tag,parent,text){
+      const item=document.createElement(tag);
+      if(text!==undefined)item.textContent=text;
+      parent.append(item);
+      return item;
     }
-    for(const k of ownedPacks())if(!catalog.has(k)&&validPackKey(k))catalog.set(k,packKind(k).name+' · '+packCards(k)+'张');
-    const label=k=>catalog.get(k)||packKind(k).name+' · '+packCards(k)+'张';
-    const readJSON=(k,fallback)=>JSON.parse(localStorage.getItem(k)||'null')??fallback;
-    let meta=readJSON(metaKey,{origins:{},log:[]}),run=null,timer=0;
     function note(text){status.textContent=text;}
-    function persist(){localStorage.setItem(metaKey,JSON.stringify(meta));}
-    function log(text){meta.log.push(new Date().toLocaleString()+' '+text);meta.log=meta.log.slice(-200);persist();}
-    function snapshotSave(){return {raw:JSON.stringify(save),language:localStorage.getItem('archive-lang'),meta:structuredClone(meta)};}
-    function backup(){localStorage.setItem(undoKey,JSON.stringify(snapshotSave()));}
-    function idle(){if(run||opening||grip||swapping||chestBusy)throw Error('请先停止任务并等待游戏动作结束');}
-    function commit(){storeSave();if(storageIssue)throw Error('浏览器未能写入存档，请导出备份');syncCurrentPack();counters();refresh();}
-    function summary(r){
-      return '已开 '+r.opened+' 包 · 新增 '+r.added+' 张 · '+r.tiers[3]+' 张 SSR · '+r.tiers[4]+' 张 UR · '+r.famous.size+' 位名人';
+    function action(parent,text,fn){
+      const button=element('button',parent,text);
+      button.type='button';
+      button.onclick=async()=>{try{await fn();}catch(error){note(error.message);}};
+      return button;
     }
-    let lastResults=[];
-    function stop(reason){
-      clearTimeout(timer);
-      if(!run){note(reason);return;}
-      const r=run;run=null;helperPlayback=null;
-      const text=summary(r)+'\n'+reason;
-      note(text);log(text);lastResults=r.results;if(resultDetails.open)resultList.textContent=lastResults.join('\n');
+    function row(parent){const result=element('div',parent);result.className='row';return result;}
+    function box(parent,title){
+      const section=element('section',parent);
+      section.className='box';
+      element('h3',section,title);
+      return section;
     }
-    const stock=node('pre',warehouse),search=field(warehouse,'筛选包名','search'),kind=field(warehouse,'卡包','',[]),qty=numberField(warehouse,'数量',10,1,99999);
-    const mode=field(warehouse,'发放方式','',[['add','增加'],['fill','补足到']]);
-    const cart=new Map(),cartText=node('output',warehouse);
-    function cartLine(){cartText.textContent=[...cart].map(([k,n])=>label(k)+' × '+n).join('、');}
-    function grant(batch){
-      idle();if(!batch.size)throw Error('先选择卡包');
-      backup();const report=[];
-      for(const [k,n] of batch){const old=save.packs[k]||0;save.packs[k]=mode.value==='fill'?Math.max(old,n):old+n;report.push(label(k)+' '+old+' → '+save.packs[k]);}
-      commit();const msg=report.join('，');log(msg);note(msg);
+    function field(parent,title,type){
+      const label=element('label',parent,title);
+      const input=element(type==='select'?'select':'input',label);
+      if(type!=='select')input.type=type;
+      return input;
     }
-    const dispatch=group(warehouse);
-    action(dispatch,'发到库存',()=>grant(new Map([[selectedPack(),integer(qty)]])));
-    function selectedPack(){if(!catalog.has(kind.value))throw Error('请选择有效卡包');return kind.value;}
-    action(dispatch,'加入混合清单',()=>{const k=selectedPack();cart.set(k,(cart.get(k)||0)+integer(qty));cartLine();});
-    action(dispatch,'发放混合清单',()=>{grant(cart);cart.clear();cartLine();});
-    action(dispatch,'清除清单',()=>{cart.clear();cartLine();});
-    action(dispatch,'增加等级宝箱',()=>{idle();const n=integer(qty);backup();save.chests=(save.chests||0)+n;commit();renderChest();log('宝箱 +'+n);note('宝箱 +'+n);});
-    function filterCatalog(){options(kind,[...catalog].filter(([k,t])=>(t+k).toLowerCase().includes(search.value.trim().toLowerCase())));}
-    search.oninput=filterCatalog;filterCatalog();
-    const targetPack=field(auto,'开包顺序','',[['*','按当前库存顺序'],...[...catalog]]);
-    const queue=[],queueText=node('output',auto),qbuttons=group(auto);
-    action(qbuttons,'加入优先队列',()=>{if(targetPack.value!=='*'&&!queue.includes(targetPack.value))queue.push(targetPack.value);queueText.textContent=queue.map(label).join(' → ');});
-    action(qbuttons,'清除优先队列',()=>{queue.length=0;queueText.textContent='';});
-    const controls=group(auto),limit=numberField(controls,'连开包数',10,1,Number.MAX_SAFE_INTEGER),reserve=numberField(controls,'保留基础包',0,0,99999);
-    const pastInput=field(controls,'前世包姓名','text'),sameInput=field(controls,'同名包姓名','text');
-    pastInput.maxLength=sameInput.maxLength=20;
-    const condition=field(auto,'提前停止','',[['none','达到包数'],['ur','出现 UR'],['new','首次抽到未拥有名人'],['target','抽到指定名人本人']]);
-    const target=field(auto,'指定人物姓名或 ID','text'),reward=field(auto,' 自动领取到期奖励','checkbox');
-    reward.checked=true;
-    const playback=field(auto,'开包模式','',[['animation','连播原有动画'],['quick','快速结算']]);
-    const pace=field(auto,'整包揭晓间隔','',[['300','快速 · 0.3 秒'],['80','极速 · 0.08 秒'],['1000','逐包 · 1 秒']]);
-    const buttons=group(auto);
-    function start(){
-      idle();if(screen!=='home'||dialog.open)throw Error('请先回游戏主页并关闭弹窗');
-      const row=[...roster.values()].find(r=>[String(r[0]),r[1],r[16]].includes(target.value.trim()));
-      if(condition.value==='target'&&!row)throw Error('没有找到该名人，请用名人页核对姓名或 ID');
-      const known=new Set(save.keys.map(k=>Number(k.split(':')[0])));
-      const experimentalWeights=useWeights.checked?parseWeights():null;
-      if(experimentalWeights&&!confirm('本轮将使用实验权重生成新的普通包，保底和首抽等游戏规则仍然生效。继续？'))return;
-      run={animation:playback.value==='animation',added:0,famous:new Set(),results:[],weights:experimentalWeights,opened:0,max:integer(limit),reserve:integer(reserve),tiers:[0,0,0,0,0],names:new Set(),known,order:queue.length?[...queue]:targetPack.value==='*'?null:[targetPack.value],condition:condition.value,target:row?.[0],lastClaim:0};
+    function choices(select,entries){
+      const previous=select.value;
+      select.replaceChildren(...entries.map(([value,label])=>new Option(label,value)));
+      if(entries.some(([value])=>String(value)===previous))select.value=previous;
+    }
+    function table(parent,left,right){
+      const table=element('table',parent), header=element('tr',element('thead',table));
+      element('th',header,left).scope='col';
+      element('th',header,right).scope='col';
+      return element('tbody',table);
+    }
+    function tab(label){
+      const index=tabs.length;
+      const section=element('section',article);
+      panels.push(section);
+      tabs.push(action(ui.querySelector('nav'),label,()=>activate(index)));
+      return section;
+    }
+    function activate(index){
+      activeTab=index;
+      panels.forEach((section,i)=>{
+        section.hidden=i!==index;
+        tabs[i].setAttribute('aria-pressed',String(i===index));
+      });
+      refresh();
+    }
+    const warehouse=tab('仓库'),drawPage=tab('抽卡'),peoplePage=tab('名人'),files=tab('存档');
+
+    const quietLabel=element('label',toolbar);
+    const quiet=element('input',quietLabel);
+    quiet.type='checkbox';
+    quiet.checked=helperQuiet();
+    quietLabel.append('免打扰');
+    quiet.onchange=()=>{
+      localStorage.setItem(quietKey,quiet.checked?'1':'0');
+      if(quiet.checked){
+        helperDismissLevel();
+        clearTrophyText();
+        bannerQueue.length=0;
+        trophyBanner.classList.remove('in');
+        trophyBanner.hidden=true;
+      }
+    };
+    const undoButton=action(toolbar,'撤销',undo);
+
+    function assertIdle(){
+      if(run||opening||grip||swapping||chestBusy)throw Error('请先结束当前开包或领奖');
+    }
+    function snapshotSave(){
+      return {raw:JSON.stringify(save),language:localStorage.getItem(languageKey),meta};
+    }
+    function storeUndo(next){
+      localStorage.setItem(undoKey,JSON.stringify(next));
+      undoStack=next;
+      updateUndo();
+    }
+    function pushUndo(entry){storeUndo([...undoStack,entry].slice(-20));}
+    function updateUndo(){
+      const entry=undoStack.at(-1);
+      const old=!entry&&localStorage.getItem('100b-helper-undo-v1')!==null;
+      undoButton.textContent=entry?'撤销：'+entry.title:old?'恢复旧备份':'撤销';
+      undoButton.disabled=!entry&&!old;
+    }
+    function commit(){
+      storeSave();
+      if(storageIssue)throw Error('存档写入失败，请检查浏览器存储空间');
+      syncCurrentPack();
+      counters();
+      refresh();
+    }
+    function persistMeta(){localStorage.setItem(metaKey,JSON.stringify(meta));}
+    function applySnapshot(snapshot){
+      const data=JSON.parse(snapshot.raw);
+      if(data!==null&&(!Array.isArray(data.keys)||!data.packs||!data.level))throw Error('无法识别存档');
+      const incoming=snapshot.meta||emptyMeta();
+      if(!incoming.origins||!Array.isArray(incoming.log))throw Error('无法识别助手记录');
+      const previous=snapshotSave();
+      try{
+        put(gameKey,snapshot.raw);
+        put(languageKey,snapshot.language??null);
+        localStorage.setItem(metaKey,JSON.stringify(incoming));
+      }catch(error){
+        put(gameKey,previous.raw);
+        put(languageKey,previous.language);
+        localStorage.setItem(metaKey,JSON.stringify(previous.meta));
+        throw error;
+      }
+    }
+    function replaceSave(snapshot,title){
+      assertIdle();
+      const data=JSON.parse(snapshot.raw);
+      if(!confirm(title+'\n'+describe(data||{})+'\n替换当前进度？可通过顶部撤销。'))return;
+      const previous=undoStack;
+      pushUndo({type:'save',title,before:snapshotSave()});
+      try{applySnapshot(snapshot);}catch(error){storeUndo(previous);throw error;}
+      location.reload();
+    }
+    function undo(){
+      assertIdle();
+      const entry=undoStack.at(-1);
+      if(!entry){
+        const old=read('100b-helper-undo-v1',null);
+        if(old)replaceSave(old,'恢复旧备份');
+        return;
+      }
+      if(entry.type==='save'){
+        if(!confirm('撤销「'+entry.title+'」会恢复当时的整份进度。继续？'))return;
+        const previous=undoStack;
+        storeUndo(previous.slice(0,-1));
+        try{applySnapshot(entry.before);}catch(error){storeUndo(previous);throw error;}
+        location.reload();
+        return;
+      }
+      if(entry.type==='slot'){
+        const book=slots();
+        if(entry.before)book.set(entry.name,entry.before);
+        else book.delete(entry.name);
+        localStorage.setItem(slotsKey,JSON.stringify(Object.fromEntries(book)));
+      }
+      if(entry.type==='pack'){
+        const count=(save.packs[entry.key]||0)-entry.delta;
+        if(!Number.isSafeInteger(count)||count<0)throw Error('发放的卡包已被消耗，当前库存不足以撤销');
+        setStock(entry.key,count);
+        commit();
+      }
+      if(entry.type==='cards'){
+        const keys=new Set(entry.keys.filter(key=>meta.origins[key]==='助手补入'));
+        save.keys=save.keys.filter(key=>!keys.has(key));
+        save.favorites=save.favorites.filter(key=>!keys.has(key));
+        save.gifted=save.gifted.filter(key=>!keys.has(key));
+        for(const key of keys){
+          delete meta.origins[key];
+          delete save.cardWishes[key];
+          delete save.nameOverrides[key];
+          delete save.pastLives[key];
+        }
+        commit();
+        persistMeta();
+      }
+      storeUndo(undoStack.slice(0,-1));
+      refresh();
+      note('已撤销「'+entry.title+'」');
+    }
+
+    const packLabel=key=>packKind(key).name+' · '+packCards(key)+'张';
+    const catalog=new Set();
+    for(const [kind,info] of Object.entries(PACK_KINDS)){
+      const sizes=kind==='base'||info.famous?[1]:info.shelf==='normal'?[3,5]:info.shelf==='blue'?[3]:kind==='mega'?[10]:[1];
+      for(const size of sizes)catalog.add(kind+':'+size);
+    }
+    function packCategory(key){
+      const kind=key.split(':')[0],info=packKind(key);
+      if(info.famous)return '名人';
+      if(kind==='past'||kind==='namesake')return '姓名';
+      if(kind==='base')return '基础';
+      if(['blue','purple','gold'].includes(info.shelf))return '稀有';
+      if(info.groups||info.filter?.countries||info.filter?.profiles||info.filter?.places)return '地区';
+      return '主题';
+    }
+    const stockHead=element('p',warehouse);
+    const stockRows=table(warehouse,'卡包与库存','调整数量');
+    const addBox=box(warehouse,'添加卡包');
+    const category=field(addBox,'分类','select');
+    choices(category,['名人','姓名','稀有','地区','主题','基础','全部'].map(value=>[value,value]));
+    const packSearch=field(addBox,'搜索包名','search');
+    const newPack=field(addBox,'卡包','select');
+    function filterCatalog(){
+      const query=packSearch.value.trim().toLowerCase();
+      choices(newPack,[...catalog].filter(key=>(category.value==='全部'||packCategory(key)===category.value)&&
+        (packLabel(key)+key).toLowerCase().includes(query)).map(key=>[key,packLabel(key)]));
+      addButton.disabled=!newPack.value;
+    }
+    category.onchange=packSearch.oninput=filterCatalog;
+    const addButton=action(addBox,'添加到库存',()=>{
+      const key=newPack.value;
+      if(!catalog.has(key))return;
+      const count=askCount('增加多少个'+packLabel(key)+'？',10,1);
+      if(count!==null)editStock(key,(save.packs[key]||0)+count);
+    });
+    function askCount(message,value,min=0){
+      const input=prompt(message,String(value));
+      if(input===null)return null;
+      const count=Number(input);
+      if(!/^\d+$/.test(input.trim())||!Number.isSafeInteger(count)||count<min)throw Error('请输入有效的整数数量');
+      return count;
+    }
+    function setStock(key,count){
+      if(count){save.packs[key]=count;return;}
+      delete save.packs[key];
+      if(save.pending?.pack===key){parkPending();pastName='';}
+    }
+    function editStock(key,count){
+      assertIdle();
+      if(!validPackKey(key)||!Number.isSafeInteger(count)||count<0)throw Error('库存数量无效');
+      const before=save.packs[key]||0,delta=count-before;
+      if(!delta)return;
+      const title=packLabel(key)+' '+(delta>0?'+':'')+delta;
+      pushUndo({type:'pack',title,key,delta});
+      setStock(key,count);
+      commit();
+      note(packLabel(key)+'　'+before+' → '+count);
+    }
+    function renderStock(){
+      stockHead.textContent='已有 '+ownedPacks().length+' 种卡包';
+      stockRows.replaceChildren();
+      for(const key of ownedPacks()){
+        const count=save.packs[key],tr=element('tr',stockRows);
+        const info=element('td',tr,packLabel(key));
+        element('small',info,'库存 '+count);
+        const controls=row(element('td',tr));
+        action(controls,'−10',()=>editStock(key,Math.max(0,(save.packs[key]||0)-10)));
+        action(controls,'+10',()=>editStock(key,(save.packs[key]||0)+10));
+        action(controls,'修改',()=>{
+          const amount=askCount(packLabel(key)+'的库存数量',save.packs[key]||0);
+          if(amount!==null)editStock(key,amount);
+        });
+      }
+    }
+    const automatic=box(drawPage,'自动养号');
+    element('small',automatic,'领取到期奖励并使用现有卡包，领完会等下一轮。');
+    const autoActions=row(automatic);
+    const autoStart=action(autoActions,'开始养号',()=>start('auto'));
+    const autoStop=action(autoActions,'停止养号',()=>requestStop('auto'));
+    const autoStatus=element('p',automatic,'尚未开始');
+
+    const manual=box(drawPage,'手动批量开包');
+    const manualPack=field(manual,'使用库存','select');
+    const amount=field(manual,'开包数量','number');
+    Object.assign(amount,{min:1,value:10,step:1});
+    const playback=field(manual,'开包方式','select');
+    choices(playback,[['animation','连播动画'],['quick','快速结算']]);
+    const speed=field(manual,'连播倍速','select');
+    choices(speed,[['1','1×'],['2','2×'],['4','4×']]);
+    playback.onchange=()=>{speed.parentElement.hidden=playback.value==='quick';};
+    const manualActions=row(manual);
+    const manualStart=action(manualActions,'开始批量开包',()=>start('manual'));
+    const manualStop=action(manualActions,'停止开包',()=>requestStop('manual'));
+    const reopen=action(manualActions,'查看上次结果',()=>showResults());
+    const nameInput=field(drawPage,'姓名包共用姓名（可留空）','text');
+    nameInput.maxLength=20;
+
+    const results=element('dialog',ui);
+    const resultsHeading=element('h3',results,'开包结果');
+    resultsHeading.id='helper-results-title';
+    results.setAttribute('aria-labelledby',resultsHeading.id);
+    const totalsText=element('p',results);
+    const cardsGrid=element('div',results);
+    cardsGrid.className='results';
+    const resultsActions=row(results);
+    let cardsShown=0;
+    const moreCards=action(resultsActions,'显示更多卡片',showMoreCards);
+    action(resultsActions,'关闭',()=>results.close());
+    function showMoreCards(){
+      const from=cardsShown;
+      cardsShown=Math.min(from+12,lastResult.cards.length);
+      for(const person of lastResult.cards.slice(from,cardsShown)){
+        const tile=action(cardsGrid,'',()=>{
+          prepareNext();
+          renderPerson(person,'binder');
+          results.close();
+        });
+        tile.className='tile';
+        const grade=RARITIES[person.tier].key;
+        tile.dataset.tier=grade;
+        const image=element('canvas',tile);
+        image.width=336;
+        image.height=176;
+        image.setAttribute('aria-hidden','true');
+        element('strong',tile,nameOf(person));
+        element('small',tile,grade+(person.historical?' · 名人':''));
+        try{portrait(image,person);}catch(error){image.hidden=true;console.warn('Card preview unavailable',error);}
+      }
+      moreCards.hidden=cardsShown>=lastResult.cards.length;
+    }
+    function showResults(){
+      if(!lastResult||run||results.open)return;
+      totalsText.textContent=batchSummary(lastResult)+' · '+lastResult.reason;
+      cardsGrid.replaceChildren();
+      cardsShown=0;
+      results.showModal();
+      showMoreCards();
+    }
+    function batchSummary(batch){
+      return '已开 '+batch.opened+' 包 · 新增 '+batch.added+' 张 · '+batch.tiers[3]+' 张 SSR · '+batch.tiers[4]+' 张 UR · '+batch.famous.size+' 位名人';
+    }
+    function updateRunControls(){
+      autoStart.disabled=manualStart.disabled=!!run;
+      autoStop.disabled=run?.mode!=='auto';
+      manualStop.disabled=run?.mode!=='manual';
+      reopen.disabled=!!run||!lastResult;
+    }
+    function start(mode){
+      assertIdle();
+      if(screen!=='home'||dialog.open)throw Error('请先返回游戏主页并关闭弹窗');
+      const max=amount.valueAsNumber;
+      if(mode==='manual'&&(!Number.isSafeInteger(max)||!amount.checkValidity()))throw Error('请输入有效的开包数量');
+      if(mode==='manual'&&!ownedPacks().length)throw Error('当前库存没有卡包');
+      run={mode,max:mode==='manual'?max:Infinity,pack:mode==='manual'?manualPack.value:'*',
+        animate:mode==='manual'&&playback.value==='animation',speed:Number(speed.value),opened:0,added:0,
+        cards:[],tiers:[0,0,0,0,0],famous:new Set(),lastClaim:0};
+      if(mode==='auto')autoStatus.textContent='运行中';
+      updateRunControls();
       tick();
     }
-    function claim(){
+    function requestStop(mode){
+      if(run?.mode!==mode)return;
+      if(run.pending){run.stopReason='手动停止';note('当前包播完后停止');}
+      else finish('手动停止');
+    }
+    function finish(reason){
+      clearTimeout(timer);
+      helperPlayback=null;
+      helperSpeed=1;
+      const completed=run;
+      run=null;
+      if(!completed)return;
+      const text=batchSummary(completed)+' · '+reason;
+      if(completed.mode==='auto')autoStatus.textContent=text;
+      if(completed.mode==='manual'&&completed.opened)lastResult={...completed,reason};
+      refresh();
+      note(text);
+      if(completed.mode==='manual'&&completed.opened)showResults();
+    }
+    function claimDueRewards(){
       if(chestShown()>0)openChest();
       if(chestBusy||save.level.lv<2)return;
-      const m=marketState();
-      if(!baseLeft(m)||!goldTaken(m)||m.claimed.length<m.offers.length){
-        renderMarket(m);
-        byId('marketView').querySelectorAll('[data-base]:not(:disabled),[data-free]:not(:disabled),[data-claim]:not(:disabled)').forEach(b=>b.click());
-      }
+      const market=marketState();
+      if(baseLeft(market)&&goldTaken(market)&&market.claimed.length===market.offers.length)return;
+      renderMarket(market);
+      byId('marketView').querySelectorAll('[data-base]:not(:disabled),[data-free]:not(:disabled),[data-claim]:not(:disabled)').forEach(button=>button.click());
     }
-    function tick(){try{
-      if(!run)return;
-      if(run.animation && run.batch){
-        const b=run.batch;
-        if(b.cards&&!b.recorded){b.recorded=true;recordBatch(b);}
-        if(!levelDialog.hidden)byId('levelDialogOk')?.click();
-        if(screen==='result'){
-          if(canAdvanceResult())advanceResult();
-          timer=setTimeout(tick,180);return;
-        }
-        if(opening||screen!=='home'||!b.recorded){timer=setTimeout(tick,150);return;}
-        run.batch=null;helperPlayback=null;
-        if(run.done){stop(run.done);refresh();return;}
+    function cardNameFor(key){
+      if(!['past','namesake'].includes(key.split(':')[0]))return '';
+      const prepared=save.pending?.pack===key?save.pending:save.parked?.[key];
+      if(prepared?.name)return prepared.name;
+      return nameInput.value.trim()||null;
+    }
+    function openBatch(key,name){
+      if(save.currentPack!==key){
+        parkPending();
+        save.currentPack=key;
+        pastName='';
       }
-      if(screen!=='home'||dialog.open){stop('游戏页面发生切换');return;}
-      if(!levelDialog.hidden)byId('levelDialogOk')?.click();
-      if(chestBusy||opening||grip||swapping){timer=setTimeout(tick,250);return;}
-      if(reward.checked&&Date.now()-run.lastClaim>30000){claim();run.lastClaim=Date.now();if(chestBusy){timer=setTimeout(tick,250);return;}}
-      const k=(run.order||ownedPacks()).find(k=>(save.packs[k]||0)>(k==='base:1'?run.reserve:0));
-      if(!k){
-        if(!run.order&&reward.checked){note('等待奖励补货');timer=setTimeout(tick,1000);return;}
-        stop('指定库存已用完');return;
-      }
-      const family=k.split(':')[0],name=family==='past'?pastInput.value.trim():sameInput.value.trim();
-      if((family==='past'||family==='namesake')&&!name&&!save.parked?.[k]?.name&&!(save.pending?.pack===k&&save.pending.name)){stop('请填写姓名包使用的名字');return;}
-      if(save.currentPack!==k){parkPending();save.currentPack=k;pastName='';}
       if(namePackKind()&&!pending)pastName=name;
       dismissGuide();
-      const rawKind=packKind(k);
-      const experiment=run.weights&&!rawKind.famous&&!namePackKind()&&!pending&&!save.parked?.[k];
-      const original=rawKind.weights;
-      try{
-        if(experiment)rawKind.weights=run.weights.slice();
-        createPending();
-      }finally{rawKind.weights=original;}
-      const batch={freshKeys:new Set(save.keys),experiment,k};
-      if(run.animation){
-        if(pack3d.packKey!==k)syncCurrentPack();
-        run.batch=batch;helperPlayback=batch;animateTear();timer=setTimeout(tick,120);return;
+      createPending();
+      const batch={collection:new Set(save.keys),started:Date.now()};
+      if(run.animate){
+        if(pack3d.packKey!==key)syncCurrentPack();
+        run.pending=batch;
+        helperPlayback=batch;
+        helperSpeed=run.speed;
+        animateTear();
+        return;
       }
       helperQuick=batch;
       try{setTear(1);finishPack();}finally{helperQuick=null;}
-      if(!batch.cards)throw Error('未能完成结算，已停止');
+      if(!batch.cards)throw Error('游戏没有完成本包结算');
       recordBatch(batch);
-      if(run.done){stop(run.done);refresh();return;}
-      timer=setTimeout(tick,Number(pace.value));
-    }catch(e){stop(e.message);}}
+    }
     function recordBatch(batch){
-      const {freshKeys,experiment,k}=batch;
-      run.opened++;let hit=false;
-      for(const c of batch.cards){
-        run.tiers[c.tier]++;
-        if(c.historical)run.famous.add(c.id);
-        if(!freshKeys.has(c.key)){run.added++;freshKeys.add(c.key);meta.origins[c.key]=experiment?'概率实验':'抽卡';}
-        const isNew=c.historical&&!run.known.has(c.id);
-        if(isNew){run.names.add(roster.get(c.id)?.[1]||c.name);run.known.add(c.id);}
-        hit ||= run.condition==='ur'&&c.tier===4||run.condition==='new'&&isNew||run.condition==='target'&&c.historical&&c.id===run.target;
+      run.opened++;
+      for(const person of batch.cards){
+        if(run.mode==='manual')run.cards.push(person);
+        run.tiers[person.tier]++;
+        if(person.historical)run.famous.add(person.id);
+        const key=personKey(person);
+        if(batch.collection.has(key))continue;
+        batch.collection.add(key);
+        run.added++;
+        meta.origins[key]='抽卡';
       }
-      const line=(experiment?'[概率实验] ':'')+label(k)+'：'+batch.cards.map(c=>RARITIES[c.tier].key+' '+c.name).join('、');
-      run.results.push(line);if(resultDetails.open)resultList.textContent=run.results.join('\n');log(line);note(summary(run));
-      if(!run.done&&(hit||run.opened>=run.max))run.done=hit?'命中停止条件':'达到设定包数';
+      persistMeta();
+      const text=batchSummary(run);
+      if(run.mode==='auto')autoStatus.textContent=text;
+      else note(text);
     }
-    action(buttons,'开始连开',start).className='primary';
-    action(buttons,'停止',()=>{
-      if(run?.animation&&run.batch){run.max=run.opened;run.done='手动停止';note('播完当前包后停止');}
-      else stop('手动停止');
+    function later(delay){timer=setTimeout(tick,delay);}
+    function tick(){
+      try{
+        if(!run)return;
+        if(!levelDialog.hidden)byId('levelDialogOk')?.click();
+        if(run.pending){
+          const batch=run.pending;
+          if(batch.cards&&!batch.recorded){recordBatch(batch);batch.recorded=true;}
+          if(screen==='result'&&resultSource==='home'){
+            if(dialog.open)return finish('已暂停，游戏有弹窗等待处理');
+            if(canAdvanceResult())advanceResult();
+            return later(70);
+          }
+          if(opening)return later(70);
+          if(screen!=='home'||!batch.recorded){
+            if(Date.now()-batch.started>3000)return finish('游戏动画中断');
+            return later(70);
+          }
+          run.pending=null;
+          helperPlayback=null;
+          helperSpeed=1;
+        }
+        if(run.stopReason||run.opened>=run.max)return finish(run.stopReason||'达到设定包数');
+        if(screen!=='home'||dialog.open)return finish('已暂停，游戏页面已切换或有弹窗');
+        if(chestBusy||opening||grip||swapping)return later(150);
+        if(run.mode==='auto'&&Date.now()-run.lastClaim>=2000){
+          claimDueRewards();
+          run.lastClaim=Date.now();
+          if(chestBusy)return later(150);
+        }
+        const key=run.pack==='*'
+          ?(save.packs[save.currentPack]?save.currentPack:ownedPacks()[0])
+          :(save.packs[run.pack]?run.pack:null);
+        if(!key){
+          if(run.mode==='manual')return finish('可用库存已开完');
+          autoStatus.textContent=batchSummary(run)+' · 等待下一轮奖励';
+          return later(1000);
+        }
+        let name=cardNameFor(key);
+        if(name===null){
+          name=(prompt('请输入前世包和同名包使用的姓名','')||'').trim().slice(0,20);
+          if(!name)return finish('已暂停，姓名包等待输入');
+          nameInput.value=name;
+        }
+        openBatch(key,name);
+        later(run.animate?70:100);
+      }catch(error){finish(error.message);}
+    }
+
+    const searchPeople=field(peoplePage,'搜索姓名或人物 ID','search');
+    const personSelect=field(peoplePage,'匹配人物','select');
+    const ownership=element('p',peoplePage);
+    const peopleActions=row(peoplePage);
+    const addPerson=action(peopleActions,'补卡',()=>{
+      const id=Number(personSelect.value);
+      if(roster.has(id))addPeople([id]);
     });
-    const resultDetails=node('details',auto);node('summary',resultDetails,'本轮全部结果');
-    const resultList=node('pre',resultDetails);
-    resultDetails.ontoggle=()=>{if(resultDetails.open)resultList.textContent=(run?.results||lastResults).join('\n')||'暂无结果';};
-    const query=field(album,'搜索中文名、英文名或 ID','search');
-    const scope=field(album,'收录状态','',[['all','全部'],['missing','未拥有'],['owned','已拥有']]);
-    const person=field(album,'匹配人物','',[]),details=node('output',album);
-    const age=numberField(album,'指定年龄（月）',0,0,1463);
-    const ageMode=field(album,'补卡年龄','',[['adult','代表年龄（成年期或寿命中段）'],['exact','指定月龄']]);
-    function byPerson(){
-      const map=new Map();
-      for(const key of save.keys){const [id,months]=key.split(':').map(Number);if(!roster.has(id))continue;
-        if(!map.has(id))map.set(id,[]);map.get(id).push(months);}
-      return map;
+    const addAll=action(peopleActions,'一键补齐',()=>{
+      const owned=ownedPeople();
+      const missing=[...roster.keys()].filter(id=>!owned.has(id));
+      if(missing.length&&confirm('补齐 '+missing.length+' 位尚未拥有的名人？'))addPeople(missing);
+    });
+    function ownedPeople(){
+      return new Set(save.keys.map(key=>Number(key.split(':')[0])).filter(id=>roster.has(id)));
     }
-    function updatePeople(){const owned=byPerson(),q=query.value.trim().toLowerCase();
-      const hits=[...roster.values()].filter(r=>(scope.value==='all'||owned.has(r[0])===(scope.value==='owned'))&&[r[0],r[1],r[16]].join(' ').toLowerCase().includes(q));
-      options(person,hits.map(r=>[String(r[0]),r[1]+' · '+r[0]]));showPerson();
+    function renderPeople(){
+      const owned=ownedPeople();
+      const query=searchPeople.value.trim().toLowerCase();
+      const matches=query?[...roster.values()].filter(person=>[person[0],person[1],person[16]].join(' ').toLowerCase().includes(query)):[];
+      choices(personSelect,matches.map(person=>[person[0],person[1]+(owned.has(person[0])?' · 已拥有':'')]));
+      personSelect.parentElement.hidden=!matches.length;
+      const selected=Number(personSelect.value);
+      addPerson.disabled=!roster.has(selected)||owned.has(selected);
+      addAll.disabled=owned.size>=roster.size;
+      ownership.textContent='已拥有 '+owned.size+' / '+roster.size+' 位名人'+(query&&!matches.length?' · 无匹配':'');
     }
-    function showPerson(){const id=Number(person.value),ages=byPerson().get(id)||[];
-      details.textContent=person.value?(ages.length?'已拥有：'+ages.sort((a,b)=>a-b).map(a=>a+'月').join('、'):'尚未拥有'):'没有匹配的人物';}
-    person.onchange=showPerson;query.oninput=scope.onchange=updatePeople;
-    function ageKey(id,exact=false){const max=identityOf(id).maxAge;
-      const months=exact?integer(age):Math.min(40*12,Math.floor(max*.6));
-      if(months>max)throw Error('超过该人物寿命（最多 '+max+' 月）');
-      return id+':'+months;
+    function addPeople(ids){
+      assertIdle();
+      const owned=ownedPeople();
+      const keys=ids.filter(id=>!owned.has(id)).map(id=>id+':'+Math.min(480,Math.floor(identityOf(id).maxAge*.6)));
+      if(!keys.length)return;
+      const title=keys.length===1?'补卡 '+roster.get(Number(keys[0].split(':')[0]))[1]:'一键补齐 '+keys.length+' 位名人';
+      pushUndo({type:'cards',title,keys});
+      for(const key of keys){save.keys.push(key);meta.origins[key]='助手补入';}
+      commit();
+      persistMeta();
+      note('已补入 '+keys.length+' 张名人卡');
     }
-    function addCard(key){save.keys.push(key);meta.origins[key]='助手补入';}
-    function download(name,data){const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
-      const link=document.createElement('a');link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),3000);}
-    const ag=group(album);
-    action(ag,'补这张卡',()=>{idle();if(!person.value)throw Error('请选择名人');const k=ageKey(Number(person.value),ageMode.value==='exact');if(save.keys.includes(k))return note('已有这张年龄卡');backup();addCard(k);commit();log('助手补入 '+person.selectedOptions[0]?.textContent+' '+k);note('已补入 '+k);});
-    action(ag,'导出名人收藏',()=>{const cards=save.keys.map(k=>{const [id,ageMonths]=k.split(':').map(Number);return {id,ageMonths,name:roster.get(id)?.[1],source:meta.origins[k]||'来源未知'};}).filter(c=>c.name);download('100b-famous.json',{people:byPerson().size,cards});});
-    action(ag,'导出缺失名单',()=>{const owned=byPerson();download('100b-missing.json',[...roster.values()].filter(r=>!owned.has(r[0])).map(r=>({id:r[0],name:r[1]})));});
-    const slots=()=>readJSON(slotsKey,{}), slot=field(files,'命名快照','',[]), slotName=field(files,'快照名称','text');
-    slotName.maxLength=40;
-    const slotButtons=group(files);
-    function describe(g){return '等级 '+(g.level?.lv||1)+' · 图鉴 '+(g.keys?.length||0)+' · 名人 '+new Set((g.keys||[]).map(k=>Number(k.split(':')[0])).filter(id=>roster.has(id))).size+' · 卡包 '+Object.values(g.packs||{}).reduce((a,b)=>a+b,0);}
-    const put=(k,v)=>v===null?localStorage.removeItem(k):localStorage.setItem(k,v);
-    function restore(s,title,imported=false){
-      idle();const g=JSON.parse(s.raw);
-      if(g!==null&&(!Array.isArray(g.keys)||!g.packs||!g.level))throw Error('无法识别存档格式');
-      if(!confirm(title+'\n'+describe(g||{})+'\n替换当前进度？当前进度会临时备份。'))return;
-      const m=s.meta||{origins:{},log:[]};
-      if(!m.origins||!Array.isArray(m.log))throw Error('无效的助手记录');
-      if(imported)for(const k of g?.keys||[])m.origins[k]??='导入时已有';
-      const before=snapshotSave();backup();
-      try{put(gameKey,s.raw);put('archive-lang',s.language??null);localStorage.setItem(metaKey,JSON.stringify(m));}
-      catch(e){put(gameKey,before.raw);put('archive-lang',before.language);localStorage.setItem(metaKey,JSON.stringify(before.meta));throw e;}
-      location.reload();
+    searchPeople.oninput=personSelect.onchange=renderPeople;
+    const fileActions=row(files);
+    const slotRows=table(files,'名称与进度','操作');
+    function describe(game){
+      const packs=Object.values(game.packs||{}).reduce((sum,count)=>sum+count,0);
+      return '等级 '+(game.level?.lv||1)+' · 图鉴 '+(game.keys?.length||0)+' 张 · 卡包 '+packs;
     }
-    action(slotButtons,'保存快照',()=>{idle();const name=slotName.value.trim();if(!name)throw Error('请填写快照名称');
-      const book=new Map(Object.entries(slots()));if(book.has(name)&&!confirm('覆盖快照“'+name+'”？'))return;
-      book.set(name,snapshotSave());localStorage.setItem(slotsKey,JSON.stringify(Object.fromEntries(book)));refresh();slot.value=name;note('已保存 '+name);});
-    action(slotButtons,'载入快照',()=>{if(!slot.value)throw Error('请先选择快照');restore(slots()[slot.value],slot.value);});
-    action(slotButtons,'导出存档',()=>download('100b-save.json',{format:'100b-save-1',game:save,meta,language:localStorage.getItem('archive-lang')}));
-    action(slotButtons,'导入存档',()=>{const f=document.createElement('input');f.type='file';f.accept='.json';f.onchange=async()=>{try{if(!f.files.length)return;const d=JSON.parse(await f.files[0].text());if(d.format!=='100b-save-1')throw Error('不支持的格式');restore({raw:JSON.stringify(d.game),meta:d.meta,language:d.language},'导入存档',true);}catch(e){note(e.message);}};f.click();});
-    action(slotButtons,'恢复上次操作',()=>{const s=readJSON(undoKey,null);if(!s)throw Error('暂无备份');restore(s,'撤销上次操作');});
-    action(slotButtons,'清空游戏进度',()=>restore({raw:null,language:localStorage.getItem('archive-lang')},'清空本地游戏'));
-    const preset=field(files,'本地预设','',[['full','完美号：缺失名人＋100级＋999基础包'],['famous','只补缺失名人'],['packs','只补基础包到999'],['level','等级提升到100'],['custom','自定义等级和基础包']]);
-    const custom=group(files),customLevel=numberField(custom,'自定义最低等级',100,1,10000),customPacks=numberField(custom,'自定义最低包数',999,0,99999);
-    function presetFields(){custom.hidden=preset.value!=='custom';custom.style.display=custom.hidden?'none':'';}preset.onchange=presetFields;presetFields();
-    action(files,'应用预设',()=>{idle();const v=preset.value;
-      const lv=v==='custom'?integer(customLevel):100,n=v==='custom'?integer(customPacks):999;
-      if(!confirm('应用“'+preset.selectedOptions[0].text+'”？已有卡片保留。'))return;
-      const owned=byPerson(),keys=v==='full'||v==='famous'?[...roster.keys()].filter(id=>!owned.has(id)).map(id=>ageKey(id)):[];
-      backup();keys.forEach(addCard);if(['full','level','custom'].includes(v))save.level.lv=Math.max(save.level.lv,lv);
-      if(['full','packs','custom'].includes(v))save.packs['base:1']=Math.max(save.packs['base:1']||0,n);
-      applyLevel();shownFromSave();renderLevel();commit();log('应用预设 '+v+'，新增名人 '+keys.length);note('已应用，新增 '+keys.length+' 位名人');});
-    const records=group(files);
-    action(records,'最近记录',()=>note(meta.log.slice(-8).join('\n')||'暂无记录'));
-    action(records,'导出最近200条',()=>download('100b-history.json',meta.log));
-    const lab=node('details',auto);node('summary',lab,'概率实验');
-    const weights=field(lab,'N / R / SR / SSR / UR 权重（逗号分隔）','text');weights.value=levelWeights(save.level.lv).map(w=>+w.toPrecision(4)).join(',');
-    const useWeights=field(lab,' 本轮普通包使用实验权重','checkbox');
-    function parseWeights(){const a=weights.value.split(/[,，]/).map(x=>x.trim()?Number(x):NaN);
-      if(a.length!==5||a.some(x=>!Number.isFinite(x)||x<0)||!Number.isFinite(a.reduce((s,x)=>s+x,0))||!a.some(x=>x>0))throw Error('请输入五个有效权重');
-      return a;
+    function renderSaves(){
+      slotRows.replaceChildren();
+      const book=slots();
+      for(const [name,snapshot] of book){
+        const tr=element('tr',slotRows),info=element('td',tr,name);
+        element('small',info,describe(JSON.parse(snapshot.raw)||{}));
+        const controls=row(element('td',tr));
+        action(controls,'载入',()=>replaceSave(snapshot,'载入 '+name));
+        action(controls,'删除',()=>{
+          assertIdle();
+          pushUndo({type:'slot',title:'删除存档 '+name,name,before:snapshot});
+          const current=slots();
+          current.delete(name);
+          localStorage.setItem(slotsKey,JSON.stringify(Object.fromEntries(current)));
+          renderSaves();
+          note('已删除「'+name+'」');
+        });
+      }
+      if(!book.size){
+        const cell=element('td',element('tr',slotRows),'暂无保存的存档');
+        cell.colSpan=2;
+      }
     }
-    action(lab,'模拟一万次分档',()=>{const a=parseWeights();const counts=[0,0,0,0,0];for(let i=0;i<10000;i++)counts[rollCardTier(a)]++;
-      note('权重模拟（不计保底，不写存档）\n'+counts.map((n,i)=>RARITIES[i].key+' '+n).join(' / '));});
-    function refresh(){stock.textContent='宝箱 '+(save.chests||0)+' · 库存\n'+ownedPacks().map(k=>label(k)+' × '+save.packs[k]).join('、');if(!album.hidden)updatePeople();options(slot,Object.keys(slots()).map(n=>[n,n]));}
-    activate(1);note(describe(save));
-    
+    action(fileActions,'保存当前进度',()=>{
+      assertIdle();
+      const name=prompt('请输入存档名称','')?.trim().slice(0,40);
+      if(!name)return;
+      const book=slots(),before=book.get(name);
+      if(before&&!confirm('覆盖「'+name+'」？'))return;
+      pushUndo({type:'slot',title:'保存存档 '+name,name,before:before||null});
+      book.set(name,snapshotSave());
+      localStorage.setItem(slotsKey,JSON.stringify(Object.fromEntries(book)));
+      renderSaves();
+      note('已保存「'+name+'」');
+    });
+    action(fileActions,'导入',()=>{
+      assertIdle();
+      const input=document.createElement('input');
+      input.type='file';
+      input.accept='.json';
+      input.onchange=async()=>{
+        try{
+          if(!input.files.length)return;
+          const data=JSON.parse(await input.files[0].text());
+          if(data.format!=='100b-save-1'||!data.game)throw Error('请选择助手导出的存档文件');
+          const imported=data.meta||emptyMeta();
+          if(!imported.origins||!Array.isArray(data.game.keys))throw Error('无法识别该存档');
+          for(const key of data.game.keys)imported.origins[key]??='导入时已有';
+          replaceSave({raw:JSON.stringify(data.game),meta:imported,language:data.language},'导入存档');
+        }catch(error){note(error.message);}
+      };
+      input.click();
+    });
+    action(fileActions,'导出',()=>{
+      const data={format:'100b-save-1',game:save,meta,language:localStorage.getItem(languageKey)};
+      const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+      const link=document.createElement('a');
+      link.href=url;
+      link.download='100b-save.json';
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),3000);
+    });
+    action(files,'清空当前进度',()=>replaceSave({raw:null,language:localStorage.getItem(languageKey)},'清空当前进度'));
+
+    function refresh(){
+      updateUndo();
+      updateRunControls();
+      if(activeTab===0)renderStock();
+      if(activeTab===1)choices(manualPack,[['*','按现有库存顺序'],...ownedPacks().map(key=>[key,packLabel(key)+' × '+save.packs[key]])]);
+      if(activeTab===2)renderPeople();
+      if(activeTab===3)renderSaves();
+    }
+    filterCatalog();
+    activate(1);
+    note(describe(save));
   }
 })();
