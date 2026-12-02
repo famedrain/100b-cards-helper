@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         100B 抽卡与存档助手
 // @namespace    local.100b
-// @version      4.3
+// @version      5.0
 // @match        https://100bcards.com/*
 // @grant        none
 // @run-at       document-start
@@ -11,42 +11,57 @@
   if(window.top!==window || window.__cardsHelperBoot) return;
   window.__cardsHelperBoot=true;
   const fallbackKey='100b-original-on-next-load';
+  const startKey='100b-helper-start-once';
+  let requested=false,reason='';
   try{
-    const reason=sessionStorage.getItem(fallbackKey);
-    if(reason||sessionStorage.getItem('100b-skip-once')){
-      sessionStorage.removeItem(fallbackKey);
-      sessionStorage.removeItem('100b-skip-once');
-      if(reason)onReady(()=>showNotice('已打开原版游戏。助手启动失败，刷新可重试。',reason));
-      return;
-    }
-    // Verify the reload flag can be written before interrupting the native page.
-    sessionStorage.setItem(fallbackKey,'');
+    requested=sessionStorage.getItem(startKey)==='1';
+    reason=sessionStorage.getItem(fallbackKey)||'';
+    sessionStorage.removeItem(startKey);
     sessionStorage.removeItem(fallbackKey);
   }catch(error){
-    onReady(()=>showNotice('已打开原版游戏。浏览器禁止助手存取会话设置。',error.message));
-    return;
+    requested=false;
+    reason='浏览器禁止助手存取会话设置。';
   }
 
-  function onReady(callback){
-    if(document.body)callback();
-    else document.addEventListener('DOMContentLoaded',callback,{once:true});
+  function showLauncher(message){
+    const show=()=>{
+      if(!document.getElementById('pouch')||document.getElementById('cardsHelperStart'))return;
+      const host=document.createElement('aside');
+      host.id='cardsHelperStart';
+      host.style.cssText='position:fixed;top:8px;right:8px;z-index:99999;padding:8px;background:#292622;color:#fff;border-radius:8px;font:14px system-ui;max-width:calc(100vw - 16px)';
+      const status=document.createElement('div');
+      status.setAttribute('role','status');
+      status.textContent=message||'';
+      status.hidden=!message;
+      const button=document.createElement('button');
+      button.type='button';
+      button.textContent='启动抽卡助手';
+      button.style.cssText='padding:6px 10px;border:1px solid #88715b;border-radius:6px;background:#433a30;color:inherit;font:inherit';
+      button.onclick=()=>{
+        try{
+          sessionStorage.setItem(startKey,'1');
+          button.disabled=true;
+          location.reload();
+        }catch(error){
+          status.hidden=false;
+          status.textContent='无法启动助手：'+error.message;
+        }
+      };
+      host.append(status,button);
+      document.body.append(host);
+    };
+    if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',show,{once:true});
+    else show();
   }
-  function showNotice(message,reason){
-    const notice=document.createElement('aside');
-    notice.style.cssText='position:fixed;top:8px;right:8px;z-index:99999;padding:10px;background:#292622;color:#fff;border-radius:8px;font:14px system-ui;max-width:calc(100vw - 16px)';
-    notice.textContent=message;
-    notice.title=reason;
-    document.body.append(notice);
-  }
-  if(document.getElementById('pouch')){
-    onReady(()=>showNotice('已打开原版游戏。助手需要在文档开始时运行。','检查油猴的 @run-at document-start 设置'));
+  if(!requested||reason||document.getElementById('pouch')){
+    showLauncher(reason||(requested?'助手需要在文档开始时运行，请检查油猴设置。':''));
     return;
   }
 
   function openOriginal(error){
     console.warn('100B helper startup failed',error);
-    sessionStorage.setItem(fallbackKey,error.message||'助手未能加载');
-    location.reload();
+    try{sessionStorage.setItem(fallbackKey,(error.message||'助手未能加载')+'。已返回原版游戏。');}
+    finally{location.reload();}
   }
   const controller=new AbortController();
   const timeout=setTimeout(()=>controller.abort(),8000);
@@ -65,13 +80,30 @@
       const at=game.textContent.indexOf(anchor,from);
       const end=game.textContent.indexOf('function updateBinderCount()',from);
       const tail=game.textContent.lastIndexOf('})();');
-      if(at<0||at>end||end<0||tail<end||!game.textContent.slice(from,at).includes('storeSave();counters();'))throw Error('本页结算结构已更新，请先更新助手');
+      const settlement=game.textContent.slice(from,at);
+      const nativeCollect='const person=collectPendingPack(batchOpening);';
+      const modern=settlement.includes(nativeCollect);
+      const legacy=/storeSave\(\);\s*counters\(\);/.test(settlement);
+      if(at<0||at>end||end<0||tail<end||(!modern&&!legacy))throw Error('本页结算结构已更新，请先更新助手');
       let source=game.textContent;
       const hooks=[
         ['(motion.matches?240:760)*(1-from)','helperDuration((motion.matches?240:760)*(1-from))'],
         ['},motion.matches?45:470);','},helperDuration(motion.matches?45:470));'],
         ['{duration:220,easing:', '{duration:helperDuration(220),easing:'],
         ['revealTimers.push(setTimeout(run,ms))','revealTimers.push(setTimeout(run,helperDuration(ms)))'],
+        ['  const reveal=animate&&','  const helperShortSsr=helperUseShortSsr(p,source,animate);\n  if(helperShortSsr)animate=false;\n  const reveal=animate&&'],
+        ["  ctaRow.classList.toggle('waiting',reveal);","  ctaRow.classList.toggle('waiting',reveal);\n  if(helperShortSsr){card.classList.add('helper-ssr-flip');sfx('flip');}"],
+        ['function burstFx(rect,tier){','function burstFx(rect,tier){if(helperPlayback?.muteSsrPack&&tier===3)return;'],
+        ['if(motion.matches||(progress<=0&&!motes.length))return;','if(helperPlayback?.muteSsrPack||motion.matches||(progress<=0&&!motes.length))return;'],
+        ['const glow=Math.min(tier>=2?1:.72,p*3.2);','const glow=helperPlayback?.muteSsrPack?0:Math.min(tier>=2?1:.72,p*3.2);'],
+        ['pack3d.glow=PACK_GLOW[tier];','pack3d.glow=helperPlayback?.muteSsrPack?[0,0,0]:PACK_GLOW[tier];'],
+        ['if(now-sparkAt>28){','if(!helperPlayback?.muteSsrPack&&now-sparkAt>28){'],
+        ['const kind=packKind(key);\n  if(kind.famous)return {person:drawFamousPack(kind)', 'const kind=helperOrdinaryKind(key,packKind(key));\n  if(kind.famous)return {person:drawFamousPack(kind)'],
+        ['rng()<kind.famous.urChance?ur:regular','rng()<helperFamousChance(kind)?ur:regular'],
+        ['const r=randomFor(a,b),tier=rollCardTier(NAME_PACK_WEIGHTS,r);','const r=randomFor(a,b),tier=rollCardTier(helperNameWeights("past"),r);'],
+        ['id&&Math.random()<.01','id&&Math.random()<helperNamesakeChance()'],
+        ['const weights=urPityWeights(NAME_PACK_WEIGHTS,save.level.lv);','const original=helperNameWeights("namesake"),weights=urPityWeights(original,save.level.lv);'],
+        ['tier===4&&weights!==NAME_PACK_WEIGHTS','tier===4&&weights!==original'],
         ['const present=()=>{','const present=()=>{if(helperSpeed>1){urSplash.classList.remove("go");beat.classList.remove("go");clearTransientFx();dimTo(0);}'],
         ['(now-pack3d.flyStart)/430','(now-pack3d.flyStart)/helperDuration(430)'],
         ['(now-pack3d.flyStart)/420','(now-pack3d.flyStart)/helperDuration(420)'],
@@ -82,25 +114,73 @@
       ];
       const fastBranch=`
         const helperBatch=helperQuick||helperPlayback;
-        if(helperBatch)helperBatch.cards=[person,...revealQueue];
+        if(helperBatch){
+          helperBatch.cards=[person,...revealQueue];
+        }
         if(helperQuick){
           pending=null;opening=false;revealQueue=[];pouch.removeAttribute('aria-busy');
-          setTear(0);chargeQueue.length=0;shownFromSave();renderLevel();syncCurrentPack();checkTrophies();return;
+          setTear(0);${modern?'':'chargeQueue.length=0;'}shownFromSave();renderLevel();syncCurrentPack();checkTrophies();return;
         }
       `;
-      source=source.slice(0,at)+fastBranch+source.slice(at,tail)+'\n('+workbench.toString()+')();\n'+source.slice(tail);
+      const prefix=source.slice(0,at);
+      const patchedPrefix=modern
+        ?prefix.slice(0,from)+settlement.replace(nativeCollect,'const person=collectPendingPack(batchOpening||!!helperQuick);')
+        :prefix;
+      source=patchedPrefix+fastBranch+source.slice(at,tail)+'\n('+workbench.toString()+')();\n'+source.slice(tail);
       for(const [before,after] of hooks){
         if(!source.includes(before))throw Error('游戏版本已更新，助手需适配');
         source=source.replace(before,after);
       }
+      const trophyHook=/function\s+renderTrophies\s*\(\s*states\s*=\s*trophyStates\s*\(\s*\)\s*\)\s*\{/;
+      const trophyAvailable=trophyHook.test(source);
+      if(trophyAvailable)source=source.replace(trophyHook,'$&states=helperTrophyView(states);');
       const helpers=`
-        let helperQuick=null,helperPlayback=null,helperSpeed=1;
+        let helperQuick=null,helperPlayback=null,helperSpeed=1,helperOdds=null;
+        function helperOrdinaryKind(key,kind){
+          return helperOdds?.type==='ordinary'&&helperOdds.kind===key.split(':')[0]
+            ?{...kind,weights:helperOdds.weights}:kind;
+        }
+        function helperFamousChance(kind){
+          return helperOdds?.type==='famous'&&PACK_KINDS[helperOdds.kind]===kind
+            ?helperOdds.ur/100:kind.famous.urChance;
+        }
+        function helperNameWeights(kind){
+          return helperOdds?.kind===kind?helperOdds.weights:NAME_PACK_WEIGHTS;
+        }
+        function helperNamesakeChance(){
+          return helperOdds?.kind==='namesake'?helperOdds.match/100:.01;
+        }
+        function helperUseShortSsr(person,source,animate){
+          if(!helperPlayback||source!=='home'||!animate||person.tier!==3)return false;
+          helperPlayback.readUntil=performance.now()+Math.max(425,helperDuration(650));
+          return true;
+        }
+        const helperPerfectTrophiesAvailable=${trophyAvailable};
+        function helperReload(){
+          sessionStorage.setItem('100b-helper-start-once','1');
+          location.reload();
+        }
         function helperDuration(ms){return ms/helperSpeed;}
         function helperQuiet(){return localStorage.getItem('100b-helper-quiet')==='1';}
+        function helperTrophyView(states){
+          let perfect=false;
+          try{perfect=JSON.parse(localStorage.getItem('100b-helper-library-v3'))?.perfectTrophies===true;}catch{}
+          if(!perfect)return states;
+          const totalId='total';
+          const full=(state,value=state.value)=>{
+            const reached=state.track.steps.length,level=reached-1,target=state.track.steps[level][0];
+            return {...state,value:Math.max(value,target),reached,done:true,level,target,ratio:1};
+          };
+          const completed=states.filter(state=>state.track.id!==totalId)
+            .map(state=>state.track.retired?state:full(state));
+          const total=states.find(state=>state.track.id===totalId);
+          if(total)completed.push(full(total,completed.reduce((sum,state)=>sum+state.reached,0)));
+          return completed;
+        }
         function helperDismissLevel(){
           levelFrom=levelDialogFrom=levelDialogTo=null;
           levelDialog.classList.remove('in');
-          levelDialog.hidden=true;
+          if(!levelDialog.hidden)levelDialog.hidden=true;
           blockForLevel(false);
         }
       `;
@@ -114,6 +194,13 @@
         });
       }
       const base=doc.createElement('base');base.href=location.origin+'/';doc.head.prepend(base);
+      const shortReveal=doc.createElement('style');
+      shortReveal.textContent=`
+        .card.helper-ssr-flip .card-body{animation:helper-ssr-flip .24s ease-out both}
+        @keyframes helper-ssr-flip{from{opacity:.7;transform:perspective(600px) rotateY(-22deg)}to{opacity:1;transform:perspective(600px) rotateY(0)}}
+        @media(prefers-reduced-motion:reduce){.card.helper-ssr-flip .card-body{animation:none}}
+      `;
+      doc.head.append(shortReveal);
       const scripts=[...doc.scripts].map(original=>{
         const marker=doc.createComment('game script');
         original.replaceWith(marker);
@@ -145,6 +232,7 @@
     const slotsKey='100b-helper-slots-v3';
     const undoKey='100b-helper-undo-v4';
     const quietKey='100b-helper-quiet';
+    const oddsKey='100b-helper-odds-v1';
     const emptyMeta=()=>({origins:{},log:[]});
     const read=(key,fallback)=>JSON.parse(localStorage.getItem(key)||'null')??fallback;
     const put=(key,value)=>value===null?localStorage.removeItem(key):localStorage.setItem(key,value);
@@ -164,7 +252,7 @@
       details[open]{width:min(424px,calc(100vw - 16px))}
       summary{padding:10px 14px;cursor:pointer;font-weight:650}
       article{padding:0 12px 12px;max-height:calc(90vh - 40px);max-height:calc(90dvh - 40px);overflow:auto}
-      nav,.row,.toolbar{display:flex;align-items:center;gap:7px;flex-wrap:wrap}nav button{flex:1}
+      nav,.row,.toolbar{display:flex;align-items:center;gap:7px;flex-wrap:wrap}nav button{flex:1;padding-inline:5px}
       .toolbar{justify-content:space-between;margin-bottom:8px}
       button,input,select{min-width:0;max-width:100%;min-height:38px;border:1px solid #777065;background:#403b34;color:inherit;border-radius:7px;padding:6px 9px;font:inherit}
       button{cursor:pointer}button[aria-pressed=true],button.primary{background:#75532e}button:disabled{opacity:.55;cursor:default}
@@ -175,6 +263,9 @@
       output{display:block;white-space:pre-line;margin:8px 0;min-height:20px;color:#f2dfbb}
       table{width:100%;border-collapse:collapse;table-layout:fixed;margin:8px 0}td,th{text-align:left;padding:7px 4px;border-bottom:1px solid #50493e} td:last-child,th:last-child{text-align:right;width:48%}
       td .row{justify-content:flex-end;gap:4px}td button{padding-inline:6px;min-height:34px}
+      .odds-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}
+      .odds-grid input{padding-inline:4px}
+      .odds-grid[hidden]{display:none}
       .qty{width:5ch;min-width:48px;text-align:center;padding-inline:3px;appearance:textfield}
       .qty::-webkit-inner-spin-button,.qty::-webkit-outer-spin-button{appearance:none;margin:0}
       td .stock-controls{display:grid;grid-template-columns:max-content max-content max-content;justify-content:end}
@@ -267,13 +358,13 @@
       });
       refresh();
     }
-    const warehouse=tab('仓库'),drawPage=tab('抽卡'),peoplePage=tab('名人'),files=tab('存档');
+    const warehouse=tab('仓库'),drawPage=tab('抽卡'),oddsPage=tab('概率'),peoplePage=tab('名人'),files=tab('存档');
 
     const quietLabel=element('label',toolbar);
     const quiet=element('input',quietLabel);
     quiet.type='checkbox';
     quiet.checked=helperQuiet();
-    quietLabel.append('免打扰');
+    quietLabel.append('免打扰（屏蔽升级、成就提示）');
     quiet.onchange=()=>{
       localStorage.setItem(quietKey,quiet.checked?'1':'0');
       if(quiet.checked){
@@ -286,9 +377,12 @@
     };
     const undoButton=action(toolbar,'撤销',undo);
 
+    function nativeBatchRunning(){
+      return typeof batchOpening!=='undefined'&&batchOpening;
+    }
     function assertIdle(){
       if(resolveDecision)throw Error('请先处理面板中的确认事项');
-      if(run||opening||grip||swapping||chestBusy)throw Error('请先结束当前开包或领奖');
+      if(run||opening||grip||swapping||chestBusy||nativeBatchRunning())throw Error('请先结束当前开包或领奖');
     }
     function snapshotSave(){
       return {raw:JSON.stringify(save),language:localStorage.getItem(languageKey),meta};
@@ -333,12 +427,12 @@
     async function replaceSave(snapshot,title){
       assertIdle();
       const data=JSON.parse(snapshot.raw);
-      if(!await approve(title+'\n'+describe(data||{})+'\n替换当前进度？可通过顶部撤销。','替换进度'))return;
+      if(!await approve(title+'\n'+describe(data||{},snapshot.meta)+'\n替换当前进度？可通过顶部撤销。','替换进度'))return;
       assertIdle();
       const previous=undoStack;
       pushUndo({type:'save',title,before:snapshotSave()});
       try{applySnapshot(snapshot);}catch(error){storeUndo(previous);throw error;}
-      location.reload();
+      helperReload();
     }
     async function undo(){
       assertIdle();
@@ -355,7 +449,7 @@
         const previous=undoStack;
         storeUndo(previous.slice(0,-1));
         try{applySnapshot(entry.before);}catch(error){storeUndo(previous);throw error;}
-        location.reload();
+        helperReload();
         return;
       }
       if(entry.type==='slot'){
@@ -502,6 +596,7 @@
     const speed=field(manual,'连播倍速','select');
     choices(speed,[['1','1×'],['2','2×'],['4','4×']]);
     playback.onchange=()=>{speed.parentElement.hidden=playback.value==='quick';};
+    const applyOdds=field(manual,' 使用「概率」页的自定义设置','checkbox');
     const manualActions=row(manual);
     const manualStart=action(manualActions,'开始批量开包',()=>start('manual'));
     const manualStop=action(manualActions,'停止开包',()=>requestStop('manual'));
@@ -562,6 +657,8 @@
         const elapsed=Math.round((lastResult.ended-started)/1000);
         notes.push('运行 '+Math.floor(elapsed/60)+' 分 '+elapsed%60+' 秒','等级 '+startLevel+' → '+endLevel);
       }
+      if(lastResult.customPacks)notes.push(lastResult.customPacks+' 包使用自定义概率');
+      if(lastResult.preparedPacks)notes.push(lastResult.preparedPacks+' 包沿用预抽结果');
       if(totalCards>cards.length)notes.push('显示最近 '+cards.length+' / '+totalCards+' 张');
       if(!opened)notes.push('本轮没有开包');
       reportDetails.textContent=notes.join(' · ');
@@ -586,7 +683,12 @@
       const max=amount.valueAsNumber;
       if(mode==='manual'&&(!Number.isSafeInteger(max)||!amount.checkValidity()))throw Error('请输入有效的开包数量');
       if(mode==='manual'&&!ownedPacks().length)throw Error('当前库存没有卡包');
-      run={mode,max:mode==='manual'?max:Infinity,pack:mode==='manual'?manualPack.value:'*',
+      const custom=mode==='manual'&&applyOdds.checked?Object.fromEntries(readOdds()):null;
+      if(custom&&!Object.keys(custom).length)throw Error('请先在「概率」页保存至少一项设置');
+      if(custom&&manualPack.value!=='*'&&!Object.hasOwn(custom,manualPack.value.split(':')[0])){
+        throw Error('这个包型尚未设置自定义概率');
+      }
+      run={custom,customPacks:0,preparedPacks:0,mode,max:mode==='manual'?max:Infinity,pack:mode==='manual'?manualPack.value:'*',
         animate:mode==='manual'&&playback.value==='animation',speed:Number(speed.value),opened:0,added:0,
         cards:[],totalCards:0,tiers:[0,0,0,0,0],famous:new Set(),lastClaim:0,started:Date.now(),startLevel:save.level.lv};
       if(mode==='auto')autoStatus.textContent='运行中';
@@ -639,12 +741,20 @@
       }
       if(namePackKind()&&!pending)pastName=name;
       dismissGuide();
-      createPending();
-      const batch={collection:new Set(save.keys),started:Date.now()};
+      const setting=run.custom?.[key.split(':')[0]];
+      const prepared=!!(pending||save.parked?.[key]);
+      if(setting&&!prepared)helperOdds=setting;
+      try{createPending();}finally{helperOdds=null;}
+      const batch={collection:new Set(save.keys),started:Date.now(),custom:!!setting&&!prepared,prepared:!!setting&&prepared};
       if(run.animate){
         if(pack3d.packKey!==key)syncCurrentPack();
+        batch.muteSsrPack=glowTier()===3;
         run.pending=batch;
         helperPlayback=batch;
+        if(batch.muteSsrPack){
+          clearTransientFx();
+          clearMouthFx();
+        }
         setPlaybackSpeed(run.speed);
         animateTear();
         return;
@@ -656,6 +766,8 @@
     }
     function recordBatch(batch){
       run.opened++;
+      if(batch.custom)run.customPacks++;
+      if(batch.prepared)run.preparedPacks++;
       for(const person of batch.cards){
         run.cards.push(person);
         run.totalCards++;
@@ -665,7 +777,7 @@
         if(batch.collection.has(key))continue;
         batch.collection.add(key);
         run.added++;
-        meta.origins[key]='抽卡';
+        meta.origins[key]=batch.custom?'自定义概率抽卡':'抽卡';
       }
       if(run.mode==='auto'&&run.cards.length>120)run.cards.splice(0,run.cards.length-120);
       persistMeta();
@@ -677,13 +789,14 @@
     function tick(){
       try{
         if(!run||run.waitingName)return;
+        if(nativeBatchRunning())return finish('已停止，游戏正在执行基础包连抽');
         if(!levelDialog.hidden)byId('levelDialogOk')?.click();
         if(run.pending){
           const batch=run.pending;
           if(batch.cards&&!batch.recorded){recordBatch(batch);batch.recorded=true;}
           if(screen==='result'&&resultSource==='home'){
             if(dialog.open)return finish('已暂停，游戏有弹窗等待处理');
-            if(canAdvanceResult())advanceResult();
+            if(performance.now()>=(batch.readUntil||0)&&canAdvanceResult())advanceResult();
             return later(70);
           }
           if(opening)return later(70);
@@ -726,6 +839,109 @@
       }catch(error){finish(error.message);}
     }
 
+    const oddsTypes=[
+      ['ordinary','基础包、普通包及其他非名人包'],
+      ['famous','名人包'],
+      ['namesake','同名之缘包'],
+      ['past','前世回忆包']
+    ];
+    element('small',oddsPage,'设置按包型保存。单张、三张等规格共用设置。手动批量开包时勾选后生效。');
+    const oddsType=field(oddsPage,'卡包类型','select');
+    const oddsPack=field(oddsPage,'包型','select');
+    choices(oddsType,oddsTypes);
+    const oddsGrid=element('div',oddsPage);
+    oddsGrid.className='odds-grid';
+    const weightFields=RARITIES.map(rarity=>field(oddsGrid,rarity.key+' %','number'));
+    const urChance=field(oddsPage,'抽 UR 的概率（%）','number');
+    const matchChance=field(oddsPage,'名字命中名人时，抽本人的概率（%）','number');
+    for(const input of [...weightFields,urChance,matchChance])Object.assign(input,{min:0,max:100,step:.01,required:true});
+    const oddsHint=element('small',oddsPage);
+    const oddsControls=row(oddsPage);
+    const oddsStatus=element('p',oddsPage);
+    oddsStatus.setAttribute('role','status');
+
+    function readOdds(){
+      const value=read(oddsKey,{});
+      return new Map(Object.entries(value));
+    }
+    function kindType(key,kind){
+      if(key==='past'||key==='namesake')return key;
+      return kind.famous?'famous':'ordinary';
+    }
+    function normalizedWeights(weights){
+      const total=weights.reduce((sum,value)=>sum+value,0);
+      const points=weights.map(value=>Math.floor(value*10000/total));
+      const largest=weights.indexOf(Math.max(...weights));
+      points[largest]+=10000-points.reduce((sum,value)=>sum+value,0);
+      return points.map(value=>value/100);
+    }
+    function percentPoints(input){
+      if(!input.checkValidity()||!Number.isFinite(input.valueAsNumber)){
+        throw Error('请输入 0 到 100 的百分比，最多两位小数');
+      }
+      return Math.round(input.valueAsNumber*100);
+    }
+    function populateOddsPacks(){
+      choices(oddsPack,Object.entries(PACK_KINDS).filter(([key,kind])=>kindType(key,kind)===oddsType.value)
+        .map(([key,kind])=>[key,kind.name]));
+      oddsPack.parentElement.hidden=oddsType.value==='past'||oddsType.value==='namesake';
+      populateOdds();
+    }
+    function populateOdds(){
+      const type=oddsType.value,key=oddsPack.value,kind=PACK_KINDS[key];
+      if(!kind)return;
+      const stored=readOdds(),entry=stored.get(key);
+      oddsGrid.hidden=type==='famous';
+      urChance.parentElement.hidden=type!=='famous';
+      matchChance.parentElement.hidden=type!=='namesake';
+      if(type==='famous'){
+        urChance.value=entry?.ur??Math.round(kind.famous.urChance*10000)/100;
+        oddsHint.textContent=kind.famous.regularTiers.length===1
+          ?'其余概率走 SSR 名人池。':'其余概率走该包原有的非 UR 名人池。';
+      }else{
+        const weights=entry?.weights??normalizedWeights(kind.weights);
+        weightFields.forEach((input,index)=>{input.value=weights[index];});
+        matchChance.value=entry?.match??1;
+        const hints={
+          ordinary:'五档合计 100%。首抽、保底和候选不足时的回退仍会影响最终结果。',
+          namesake:'五档权重用于常规同名卡。「抽本人」是独立分支，只在名字匹配内置历史人物时尝试。',
+          past:'五档权重合计 100%。修改后可能改变姓名对应的前世卡。同一版本、同一姓名和同一套权重仍会得到相同结果。'
+        };
+        oddsHint.textContent=hints[type];
+      }
+      oddsStatus.textContent=(entry?'此包型已保存自定义设置':'此包型使用游戏规则')+' · 共设置 '+stored.size+' 种包型';
+    }
+    oddsType.onchange=populateOddsPacks;
+    oddsPack.onchange=populateOdds;
+    action(oddsControls,'保存此包型',()=>{
+      assertIdle();
+      const type=oddsType.value,kind=oddsPack.value;
+      if(!Object.hasOwn(PACK_KINDS,kind)||kindType(kind,PACK_KINDS[kind])!==type)throw Error('请选择有效包型');
+      const entry={type,kind};
+      if(type==='famous'){
+        entry.ur=percentPoints(urChance)/100;
+      }else{
+        const points=weightFields.map(percentPoints);
+        if(points.reduce((sum,value)=>sum+value,0)!==10000)throw Error('五档权重必须合计 100%');
+        entry.weights=points.map(value=>value/100);
+        if(type==='namesake')entry.match=percentPoints(matchChance)/100;
+      }
+      const stored=readOdds();
+      stored.set(kind,entry);
+      localStorage.setItem(oddsKey,JSON.stringify(Object.fromEntries(stored)));
+      populateOdds();
+      note('已保存「'+PACK_KINDS[kind].name+'」的概率设置');
+    }).className='primary';
+    action(oddsControls,'恢复游戏规则',()=>{
+      assertIdle();
+      const key=oddsPack.value,stored=readOdds();
+      if(!stored.delete(key))return;
+      localStorage.setItem(oddsKey,JSON.stringify(Object.fromEntries(stored)));
+      populateOdds();
+      note('已恢复「'+PACK_KINDS[key].name+'」的游戏规则');
+    });
+    populateOddsPacks();
+
     const searchPeople=field(peoplePage,'搜索姓名','search');
     const personSelect=field(peoplePage,'匹配人物','select');
     const ownership=element('p',peoplePage);
@@ -739,8 +955,8 @@
       const missing=[...roster.keys()].filter(id=>!owned.has(id));
       if(missing.length&&await approve('为 '+missing.length+' 位尚未拥有的名人各补一张卡？','补齐'))addPeople(missing);
     });
-    function ownedPeople(){
-      return new Set(save.keys.map(key=>Number(key.split(':')[0])).filter(id=>roster.has(id)));
+    function ownedPeople(game=save){
+      return new Set(game.keys.map(key=>Number(key.split(':')[0])).filter(id=>roster.has(id)));
     }
     function renderPeople(){
       const owned=ownedPeople();
@@ -754,10 +970,13 @@
       addAll.disabled=owned.size>=roster.size;
       ownership.textContent='已拥有 '+owned.size+' / '+roster.size+' 位名人'+(query&&!matches.length?' · 无匹配':'');
     }
+    function representativeKey(id){
+      return id+':'+Math.min(480,Math.floor(identityOf(id).maxAge*.6));
+    }
     function addPeople(ids){
       assertIdle();
       const owned=ownedPeople();
-      const keys=ids.filter(id=>!owned.has(id)).map(id=>id+':'+Math.min(480,Math.floor(identityOf(id).maxAge*.6)));
+      const keys=ids.filter(id=>!owned.has(id)).map(representativeKey);
       if(!keys.length)return;
       const title=keys.length===1?'补卡 '+roster.get(Number(keys[0].split(':')[0]))[1]:'一键补齐 '+keys.length+' 位名人';
       pushUndo({type:'cards',title,keys});
@@ -772,9 +991,9 @@
     newSaveName.maxLength=40;
     const fileActions=row(files);
     const slotRows=table(files,'名称与进度','操作');
-    function describe(game){
+    function describe(game,info){
       const packs=Object.values(game.packs||{}).reduce((sum,count)=>sum+count,0);
-      return '等级 '+(game.level?.lv||1)+' · 图鉴 '+(game.keys?.length||0)+' 张 · 卡包 '+packs;
+      return '等级 '+(game.level?.lv||1)+' · 图鉴 '+(game.keys?.length||0)+' 张 · 卡包 '+packs+(info?.perfectTrophies?' · 奖杯满档（助手）':'');
     }
     function renderSaves(){
       slotRows.replaceChildren();
@@ -795,7 +1014,7 @@
             else input.value=name;
           }catch(error){input.value=name;note(error.message);}
         };
-        element('small',info,describe(JSON.parse(snapshot.raw)||{}));
+        element('small',info,describe(JSON.parse(snapshot.raw)||{},snapshot.meta));
         const controls=row(element('td',tr));
         action(controls,'载入',()=>replaceSave(snapshot,'载入 '+name));
         action(controls,'删除',()=>{
@@ -841,6 +1060,36 @@
       note('已保存「'+name+'」');
     });
     newSaveName.onkeydown=event=>{if(event.key==='Enter')saveButton.click();};
+    action(fileActions,'生成完美档',async()=>{
+      if(!helperPerfectTrophiesAvailable)throw Error('当前游戏版本的奖杯界面尚未适配');
+      assertIdle();
+      const snapshot=snapshotSave(),game=JSON.parse(snapshot.raw);
+      const owned=ownedPeople(game);
+      const missing=[...roster.keys()].filter(id=>!owned.has(id));
+      const tracks=TROPHY_TRACKS.filter(track=>!track.retired);
+      const levels=tracks.reduce((sum,track)=>sum+track.steps.length,0);
+      const preview='补入 '+missing.length+' 张名人卡，达到 '+roster.size+' / '+roster.size+' 位名人。\n'
+        +tracks.length+' 项奖杯、'+levels+' 个档位将在助手中全部显示完成。\n另存为独立存档，不切换当前进度。';
+      if(!await approve(preview,'生成完美档'))return;
+      assertIdle();
+      const book=slots();
+      let name='完美档';
+      for(let suffix=2;book.has(name);suffix++)name='完美档 '+suffix;
+      const nextMeta=structuredClone(snapshot.meta);
+      nextMeta.perfectTrophies=true;
+      for(const id of missing){
+        const key=representativeKey(id);
+        game.keys.push(key);
+        nextMeta.origins[key]='助手补入';
+      }
+      book.set(name,{...snapshot,raw:JSON.stringify(game),meta:nextMeta});
+      const previous=undoStack;
+      pushUndo({type:'slot',title:'生成 '+name,name,before:null});
+      try{localStorage.setItem(slotsKey,JSON.stringify(Object.fromEntries(book)));}
+      catch(error){storeUndo(previous);throw error;}
+      renderSaves();
+      note('已生成「'+name+'」。可从列表载入。');
+    });
     action(fileActions,'导入',()=>{
       assertIdle();
       const input=document.createElement('input');
@@ -875,8 +1124,8 @@
       updateRunControls();
       if(activeTab===0)renderStock();
       if(activeTab===1)choices(manualPack,[['*','按现有库存顺序'],...ownedPacks().map(key=>[key,packLabel(key)+' × '+save.packs[key]])]);
-      if(activeTab===2)renderPeople();
-      if(activeTab===3)renderSaves();
+      if(activeTab===3)renderPeople();
+      if(activeTab===4)renderSaves();
     }
     filterCatalog();
     activate(1);
