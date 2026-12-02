@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         100B 抽卡与存档助手
 // @namespace    local.100b
-// @version      5.2
+// @version      5.3
 // @match        https://100bcards.com/*
 // @grant        none
 // @run-at       document-start
@@ -91,15 +91,15 @@
         ['},motion.matches?45:470);','},helperDuration(motion.matches?45:470));'],
         ['{duration:220,easing:', '{duration:helperDuration(220),easing:'],
         ['revealTimers.push(setTimeout(run,ms))','revealTimers.push(setTimeout(run,helperDuration(ms)))'],
-        ['  const reveal=animate&&','  const helperShortSsr=helperUseShortSsr(p,source,animate);\n  if(helperShortSsr)animate=false;\n  const reveal=animate&&'],
-        ["  ctaRow.classList.toggle('waiting',reveal);","  ctaRow.classList.toggle('waiting',reveal);\n  if(helperShortSsr){card.classList.add('helper-ssr-flip');sfx('flip');}"],
-        ['function burstFx(rect,tier){','function burstFx(rect,tier){if(helperPlayback?.muteSsrPack&&tier===3)return;'],
-        ['if(motion.matches||(progress<=0&&!motes.length))return;','if(helperPlayback?.muteSsrPack||motion.matches||(progress<=0&&!motes.length))return;'],
-        ['const glow=Math.min(tier>=2?1:.72,p*3.2);','const glow=helperPlayback?.muteSsrPack?0:Math.min(tier>=2?1:.72,p*3.2);'],
-        ['pack3d.glow=PACK_GLOW[tier];','pack3d.glow=helperPlayback?.muteSsrPack?[0,0,0]:PACK_GLOW[tier];'],
-        ['if(now-sparkAt>28){','if(!helperPlayback?.muteSsrPack&&now-sparkAt>28){'],
+        ['  const reveal=animate&&','  const helperShortRare=helperUseShortRare(p,source,animate);\n  if(helperShortRare)animate=false;\n  const reveal=animate&&'],
+        ["  ctaRow.classList.toggle('waiting',reveal);","  ctaRow.classList.toggle('waiting',reveal);\n  if(helperShortRare){cardStage.classList.add('helper-rare-reveal');card.classList.add('helper-rare-flip');sfx('flip');}"],
+        ['function burstFx(rect,tier){','function burstFx(rect,tier){if(helperPlayback?.muteRarePack&&tier>=3)return;'],
+        ['if(motion.matches||(progress<=0&&!motes.length))return;','if(helperPlayback?.muteRarePack||motion.matches||(progress<=0&&!motes.length))return;'],
+        ['const glow=Math.min(tier>=2?1:.72,p*3.2);','const glow=helperPlayback?.muteRarePack?0:Math.min(tier>=2?1:.72,p*3.2);'],
+        ['pack3d.glow=PACK_GLOW[tier];','pack3d.glow=helperPlayback?.muteRarePack?[0,0,0]:PACK_GLOW[tier];'],
+        ['if(now-sparkAt>28){','if(!helperPlayback?.muteRarePack&&now-sparkAt>28){'],
         ['const kind=packKind(key);\n  if(kind.famous)return {person:drawFamousPack(kind)', 'const kind=helperOrdinaryKind(key,packKind(key));\n  if(kind.famous)return {person:drawFamousPack(kind)'],
-        ['rng()<kind.famous.urChance?ur:regular','rng()<helperFamousChance(kind)?ur:regular'],
+        ['const pool=rng()<kind.famous.urChance?ur:regular;','const pool=helperFamousPool(kind,rng,ur,regular);'],
         ['const r=randomFor(a,b),tier=rollCardTier(NAME_PACK_WEIGHTS,r);','const r=randomFor(a,b),tier=rollCardTier(helperNameWeights("past"),r);'],
         ['id&&Math.random()<.01','id&&Math.random()<helperNamesakeChance()'],
         ['const weights=urPityWeights(NAME_PACK_WEIGHTS,save.level.lv);','const original=helperNameWeights("namesake"),weights=urPityWeights(original,save.level.lv);'],
@@ -163,9 +163,21 @@
           return helperOdds?.type==='ordinary'&&helperOdds.kind===key.split(':')[0]
             ?{...kind,weights:helperOdds.weights}:kind;
         }
-        function helperFamousChance(kind){
-          return helperOdds?.type==='famous'&&PACK_KINDS[helperOdds.kind]===kind
-            ?helperOdds.ur/100:kind.famous.urChance;
+        const helperFamousPoolCache=new Map();
+        function helperFamousTierPools(kind){
+          if(!helperFamousPoolCache.has(kind)){
+            helperFamousPoolCache.set(kind,[...kind.famous.regularTiers,4]
+              .map(tier=>[tier,famousPackPool([tier],kind.groups)]));
+          }
+          return helperFamousPoolCache.get(kind);
+        }
+        function helperFamousPool(kind,rng,ur,regular){
+          const custom=helperOdds?.type==='famous'&&PACK_KINDS[helperOdds.kind]===kind?helperOdds:null;
+          if(Array.isArray(custom?.weights)){
+            const pools=helperFamousTierPools(kind).filter(([tier,pool])=>pool.length&&custom.weights[tier]>0);
+            if(pools.length)return weighted(pools.map(([tier,pool])=>[custom.weights[tier],pool]),rng);
+          }
+          return rng()<(custom?.ur!=null?custom.ur/100:kind.famous.urChance)?ur:regular;
         }
         function helperNameWeights(kind){
           return helperOdds?.kind===kind?helperOdds.weights:NAME_PACK_WEIGHTS;
@@ -173,8 +185,8 @@
         function helperNamesakeChance(){
           return helperOdds?.kind==='namesake'?helperOdds.match/100:.01;
         }
-        function helperUseShortSsr(person,source,animate){
-          if(!helperPlayback||source!=='home'||!animate||person.tier!==3)return false;
+        function helperUseShortRare(person,source,animate){
+          if(!helperPlayback||source!=='home'||!animate||person.tier<3)return false;
           helperPlayback.readUntil=performance.now()+Math.max(425,helperDuration(650));
           return true;
         }
@@ -219,9 +231,13 @@
       const base=doc.createElement('base');base.href=location.origin+'/';doc.head.prepend(base);
       const shortReveal=doc.createElement('style');
       shortReveal.textContent=`
-        .card.helper-ssr-flip .card-body{animation:helper-ssr-flip .24s ease-out both}
-        @keyframes helper-ssr-flip{from{opacity:.7;transform:perspective(600px) rotateY(-22deg)}to{opacity:1;transform:perspective(600px) rotateY(0)}}
-        @media(prefers-reduced-motion:reduce){.card.helper-ssr-flip .card-body{animation:none}}
+        .card-stage.helper-rare-reveal .aura,
+        .card-stage.helper-rare-reveal .pool,
+        .card-stage.helper-rare-reveal .twinkles,
+        .card-stage.helper-rare-reveal .ur-motes{display:none}
+        .card.helper-rare-flip .card-body{animation:helper-rare-flip .24s ease-out both}
+        @keyframes helper-rare-flip{from{opacity:.7;transform:perspective(600px) rotateY(-22deg)}to{opacity:1;transform:perspective(600px) rotateY(0)}}
+        @media(prefers-reduced-motion:reduce){.card.helper-rare-flip .card-body{animation:none}}
       `;
       doc.head.append(shortReveal);
       const scripts=[...doc.scripts].map(original=>{
@@ -287,6 +303,10 @@
       output{display:block;white-space:pre-line;margin:8px 0;min-height:20px;color:#f2dfbb}
       table{width:100%;border-collapse:collapse;table-layout:fixed;margin:8px 0}td,th{text-align:left;padding:7px 4px;border-bottom:1px solid #50493e} td:last-child,th:last-child{text-align:right;width:48%}
       td .row{justify-content:flex-end;gap:4px}td button{padding-inline:6px;min-height:34px}
+      .stock-scroll{max-height:min(40vh,320px);overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+      .stock-scroll table{margin-block:0}
+      .stock-scroll th{position:sticky;top:0;background:#292622;z-index:1}
+      .speed-presets button{min-height:32px}
       .odds-grid{display:grid;gap:4px;margin-block:8px}
       .odds-slider{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 10px}
       .odds-slider input{grid-column:1/-1;min-height:24px;padding:0;accent-color:#dda95c;cursor:pointer}
@@ -533,8 +553,14 @@
       if(info.groups||info.filter?.countries||info.filter?.profiles||info.filter?.places)return '地区';
       return '主题';
     }
+    const stockSearch=field(warehouse,'搜索已有卡包','search');
     const stockHead=element('p',warehouse);
-    const stockRows=table(warehouse,'卡包与库存','调整数量');
+    const stockScroll=element('div',warehouse);
+    stockScroll.className='stock-scroll';
+    stockScroll.tabIndex=0;
+    stockScroll.setAttribute('aria-label','已有卡包列表');
+    const stockRows=table(stockScroll,'卡包与库存','调整数量');
+    stockSearch.oninput=()=>{stockScroll.scrollTop=0;renderStock();};
     const addBox=box(warehouse,'添加卡包');
     const category=field(addBox,'分类','select');
     choices(category,['名人','姓名','稀有','地区','主题','基础','全部'].map(value=>[value,value]));
@@ -570,8 +596,10 @@
     }
     const stockInputs=new Map();
     function renderStock(){
-      const keys=ownedPacks(),present=new Set(keys);
-      stockHead.textContent='已有 '+keys.length+' 种卡包';
+      const all=ownedPacks(),query=stockSearch.value.trim().toLowerCase();
+      const keys=all.filter(key=>!query||(packLabel(key)+key).toLowerCase().includes(query));
+      const present=new Set(keys);
+      stockHead.textContent=query?'找到 '+keys.length+' / '+all.length+' 种卡包':'已有 '+all.length+' 种卡包';
       for(const [key,entry] of stockInputs){
         if(present.has(key))continue;
         entry.tr.remove();
@@ -620,9 +648,13 @@
     Object.assign(amount,{min:1,value:10,step:1});
     const playback=field(manual,'开包方式','select');
     choices(playback,[['animation','连播动画'],['quick','快速结算']]);
-    const speed=field(manual,'连播倍速','select');
-    choices(speed,[['1','1×'],['2','2×'],['4','4×']]);
-    playback.onchange=()=>{speed.parentElement.hidden=playback.value==='quick';};
+    const speedControls=element('div',manual);
+    const speed=field(speedControls,'连播倍速（0.25×–20×）','number');
+    Object.assign(speed,{min:.25,max:20,step:'any',value:1,required:true});
+    const presets=row(speedControls);
+    presets.classList.add('speed-presets');
+    for(const factor of [1,2,4])action(presets,factor+'×',()=>{speed.value=factor;});
+    playback.onchange=()=>{speedControls.hidden=playback.value==='quick';};
     const manualOddsStatus=element('small',manual);
     const manualActions=row(manual);
     const manualStart=action(manualActions,'开始批量开包',()=>start('manual'));
@@ -710,9 +742,11 @@
       const max=amount.valueAsNumber;
       if(mode==='manual'&&(!Number.isSafeInteger(max)||!amount.checkValidity()))throw Error('请输入有效的开包数量');
       if(mode==='manual'&&!ownedPacks().length)throw Error('当前库存没有卡包');
+      const animate=mode==='manual'&&playback.value==='animation';
+      if(animate&&!speed.checkValidity())throw Error('请输入 0.25 到 20 之间的倍速');
       const custom=mode==='manual'&&applyOdds.checked?Object.fromEntries(readOdds()):null;
       run={custom,customPacks:0,preparedPacks:0,mode,max:mode==='manual'?max:Infinity,pack:mode==='manual'?manualPack.value:'*',
-        animate:mode==='manual'&&playback.value==='animation',speed:Number(speed.value),opened:0,added:0,
+        animate,speed:animate?speed.valueAsNumber:1,opened:0,added:0,
         cards:[],totalCards:0,tiers:[0,0,0,0,0],famous:new Set(),lastClaim:0,started:Date.now(),startLevel:save.level.lv};
       if(mode==='auto')autoStatus.textContent='运行中';
       updateRunControls();
@@ -768,10 +802,10 @@
       const batch={collection:new Set(save.keys),started:Date.now(),...prepared};
       if(run.animate){
         if(pack3d.packKey!==key)syncCurrentPack();
-        batch.muteSsrPack=glowTier()===3;
+        batch.muteRarePack=glowTier()>=3;
         run.pending=batch;
         helperPlayback=batch;
-        if(batch.muteSsrPack){
+        if(batch.muteRarePack){
           clearTransientFx();
           clearMouthFx();
         }
@@ -879,9 +913,8 @@
     const oddsGrid=element('div',oddsPage);
     oddsGrid.className='odds-grid';
     const weightFields=RARITIES.map(rarity=>slider(oddsGrid,rarity.key));
-    const urChance=slider(oddsPage,'抽 UR 的概率');
     const matchChance=slider(oddsPage,'名字命中名人时，抽本人的概率');
-    let weightAnchor=null;
+    let weightAnchor=null,allowedWeightIndices=[0,1,2,3,4];
     weightFields.forEach((input,index)=>{input.oninput=()=>balanceWeights(index);});
     function slider(parent,title){
       const input=field(parent,title,'range');
@@ -901,12 +934,17 @@
       showSliderValue(input);
     }
     function balanceWeights(index){
+      if(!allowedWeightIndices.includes(index))return;
       if(weightAnchor?.index!==index)weightAnchor={index,points:weightFields.map(percentPoints)};
       const selected=percentPoints(weightFields[index]);
-      const baseline=weightAnchor.points.filter((_,i)=>i!==index);
-      const balanced=allocatePoints(baseline,10000-selected);
-      let offset=0;
-      weightFields.forEach((input,i)=>setSlider(input,(i===index?selected:balanced[offset++])/100));
+      const others=allowedWeightIndices.filter(i=>i!==index);
+      if(!others.length){
+        setSlider(weightFields[index],100);
+        return;
+      }
+      const balance=allocatePoints(others.map(i=>weightAnchor.points[i]),10000-selected);
+      setSlider(weightFields[index],selected/100);
+      others.forEach((i,offset)=>setSlider(weightFields[i],balance[offset]/100));
     }
     const oddsHint=element('small',oddsPage);
     const oddsControls=row(oddsPage);
@@ -946,29 +984,50 @@
       oddsPack.parentElement.hidden=oddsType.value==='past'||oddsType.value==='namesake';
       populateOdds();
     }
+    function nativeFamousWeights(kind,urChance){
+      const people=new Map();
+      for(const [tier,pool] of helperFamousTierPools(kind)){
+        if(tier===4)continue;
+        for(const {identity,months} of pool){
+          if(!people.has(identity.id))people.set(identity.id,[]);
+          people.get(identity.id)[tier]=months;
+        }
+      }
+      const weights=[0,0,0,0,urChance];
+      for(const ages of people.values()){
+        const total=ages.reduce((sum,count)=>sum+count,0);
+        ages.forEach((months,tier)=>{weights[tier]+=(1-urChance)*months/total/people.size;});
+      }
+      return weights;
+    }
     function populateOdds(){
       const type=oddsType.value,key=oddsPack.value,kind=PACK_KINDS[key];
       if(!kind)return;
       const stored=readOdds(),entry=stored.get(key);
       weightAnchor=null;
-      oddsGrid.hidden=type==='famous';
-      urChance.parentElement.hidden=type!=='famous';
       matchChance.parentElement.hidden=type!=='namesake';
-      if(type==='famous'){
-        setSlider(urChance,entry?.ur??Math.round(kind.famous.urChance*10000)/100);
-        oddsHint.textContent=kind.famous.regularTiers.length===1
-          ?'其余概率走 SSR 名人池。':'其余概率走该包原有的非 UR 名人池。';
-      }else{
-        const weights=entry?.weights??allocatePoints(kind.weights,10000).map(value=>value/100);
-        weightFields.forEach((input,index)=>setSlider(input,weights[index]));
-        setSlider(matchChance,entry?.match??1);
-        const hints={
-          ordinary:'拖动任一档，其余档自动配平至 100%。首抽、保底和候选不足时的回退仍会影响最终结果。',
-          namesake:'五档自动配平至 100%，用于常规同名卡。「抽本人」是独立分支，只在名字匹配内置历史人物时尝试。',
-          past:'五档自动配平至 100%。修改后可能改变姓名对应的前世卡。同一版本、同一姓名和同一套权重仍会得到相同结果。'
-        };
-        oddsHint.textContent=hints[type];
-      }
+      allowedWeightIndices=type==='famous'
+        ?helperFamousTierPools(kind).filter(([,pool])=>pool.length).map(([tier])=>tier)
+        :[0,1,2,3,4];
+      const original=type==='famous'
+        ?nativeFamousWeights(kind,entry?.ur!=null?entry.ur/100:kind.famous.urChance)
+        :kind.weights;
+      const weights=entry?.weights??original;
+      const normalized=allocatePoints(allowedWeightIndices.map(i=>weights[i]||0),10000);
+      weightFields.forEach((input,index)=>{
+        const position=allowedWeightIndices.indexOf(index);
+        input.parentElement.hidden=position<0;
+        input.disabled=position<0;
+        setSlider(input,position<0?0:normalized[position]/100);
+      });
+      setSlider(matchChance,entry?.match??1);
+      const hints={
+        ordinary:'拖动任一档，其余档自动配平至 100%。首抽、保底和候选不足时的回退仍会影响最终结果。',
+        famous:'此包可出 '+allowedWeightIndices.map(i=>RARITIES[i].key).join('、')+'。自定义时先抽稀有度，再从对应名人池选人物和年龄。',
+        namesake:'五档自动配平至 100%，用于常规同名卡。「抽本人」是独立分支，只在名字匹配内置历史人物时尝试。',
+        past:'五档自动配平至 100%。修改后可能改变姓名对应的前世卡。同一版本、同一姓名和同一套权重仍会得到相同结果。'
+      };
+      oddsHint.textContent=hints[type];
       oddsStatus.textContent=(entry?'此包型已保存自定义设置':'此包型使用游戏规则')+' · 共设置 '+stored.size+' 种包型';
     }
     oddsType.onchange=populateOddsPacks;
@@ -977,13 +1036,8 @@
       assertIdle();
       const type=oddsType.value,kind=oddsPack.value;
       if(!Object.hasOwn(PACK_KINDS,kind)||kindType(kind,PACK_KINDS[kind])!==type)throw Error('请选择有效包型');
-      const entry={type,kind};
-      if(type==='famous'){
-        entry.ur=percentPoints(urChance)/100;
-      }else{
-        entry.weights=weightFields.map(input=>percentPoints(input)/100);
-        if(type==='namesake')entry.match=percentPoints(matchChance)/100;
-      }
+      const entry={type,kind,weights:weightFields.map(input=>percentPoints(input)/100)};
+      if(type==='namesake')entry.match=percentPoints(matchChance)/100;
       const stored=readOdds();
       stored.set(kind,entry);
       localStorage.setItem(oddsKey,JSON.stringify(Object.fromEntries(stored)));
